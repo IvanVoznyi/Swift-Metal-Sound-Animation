@@ -76,16 +76,25 @@ class Renderer: NSObject, MTKViewDelegate {
     
     var dragRotationX: Float = 0
     var dragRotationY: Float = 0
-    var waveAmp: Float = 0.15
-    var waveFreq: Float = 3.0
+    var waveAmp: Float = 0.11560847
+    var waveFreq: Float = 6.8333335
     var radialBumps: Float = 4.0
-    var tubeLength: Float = 5.0
+    var tubeLength: Float = 1.0
     var globalScale: Float = 1.0
     
     // NEW: Local pipeline states for the organic chaos math
-    var chaosComplexity: Float = 1.0
+    var chaosComplexity: Float = 1.3174603
     var chaosSpeed: Float = 1.0
-    var chaosLayerMix: Float = 0.0
+    var chaosLayerMix: Float = 0.35978836
+    
+//    chaosLayerMix: 0.35978836
+//    chaosComplexity: 1.3174603
+//    chaosSpeed: 1.0
+//    tubeLength: 1.0
+//    globalScale: 1.0
+//    waveAmp: 0.11560847
+//    waveFreq: 6.8333335
+//    radialBumps: 4.0
 
     init?(metalView: MTKView) {
         super.init()
@@ -109,11 +118,11 @@ class Renderer: NSObject, MTKViewDelegate {
         pipelineDescriptor.colorAttachments[0].pixelFormat = metalView.colorPixelFormat
         pipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
         pipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-        pipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .one
+        pipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
 
         do { pipelineState = try device.makeRenderPipelineState(descriptor: pipelineDescriptor) } catch { return nil }
         
-        let vertices = TubeGenerator.generateCylinder(baseRadius: 0.6, length: 1.0, radialSegments: 60, lengthSegments: 60)
+        let vertices = TubeGenerator.generateCylinder(baseRadius: 0.6, length: 0.5, radialSegments: 900, lengthSegments: 900)
         self.vertexCount = vertices.count
         
         let dataSize = vertices.count * MemoryLayout<SIMD3<Float>>.stride
@@ -184,7 +193,7 @@ struct MetalTubeView: UIViewRepresentable {
         mtkView.device = MTLCreateSystemDefaultDevice()
         mtkView.colorPixelFormat = .bgra8Unorm
         mtkView.preferredFramesPerSecond = 60
-        mtkView.clearColor = MTLClearColor(red: 0.08, green: 0.08, blue: 0.12, alpha: 1.0)
+        mtkView.clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
         
         if let renderer = Renderer(metalView: mtkView) {
             mtkView.delegate = renderer
@@ -207,4 +216,8 @@ struct MetalTubeView: UIViewRepresentable {
         context.coordinator.renderer?.chaosSpeed = chaosSpeed
         context.coordinator.renderer?.chaosLayerMix = chaosLayerMix
     }
+}
+
+#Preview {
+    ContentView()
 }

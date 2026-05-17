@@ -14,16 +14,25 @@ struct ContentView: View {
     @State private var previousDragX: Float = 0
     @State private var previousDragY: Float = 0
     
-    @State private var waveAmp: Float = 0.15
-    @State private var waveFreq: Float = 3.0
+    @State private var waveAmp: Float = 0.11560847
+    @State private var waveFreq: Float = 6.8333335
     @State private var radialBumps: Float = 4.0
-    @State private var tubeLength: Float = 5.0
-    @State private var globalScale: Float = 1.0
+    @State private var tubeLength: Float = 0.5
+    @State private var globalScale: Float = 1.8488095
     
     // NEW: Component states tied to the sliders
-    @State private var chaosComplexity: Float = 1.0
+    @State private var chaosComplexity: Float = 1.3174603
     @State private var chaosSpeed: Float = 1.0
     @State private var chaosLayerMix: Float = 0.5 // Start partially mixed to see the effect immediately
+    
+    //    chaosLayerMix: 0.35978836
+    //    chaosComplexity: 1.3174603
+    //    chaosSpeed: 1.0
+    //    tubeLength: 1.0
+    //    globalScale: 1.0
+    //    waveAmp: 0.11560847
+    //    waveFreq: 6.8333335
+    //    radialBumps: 4.0
     
     var body: some View {
         ZStack {
@@ -103,6 +112,20 @@ struct ContentView: View {
                 }
                 .frame(maxHeight: 280)
                 .background(Color.black.opacity(0.75))
+                .onChange(of: [chaosLayerMix, chaosComplexity, chaosSpeed, tubeLength, globalScale, waveAmp, waveFreq, radialBumps]) { _,_ in
+                    print("""
+                                    --- CURRENT METRICS ---
+                                    chaosLayerMix: \(chaosLayerMix)
+                                    chaosComplexity: \(chaosComplexity)
+                                    chaosSpeed: \(chaosSpeed)
+                                    tubeLength: \(tubeLength)
+                                    globalScale: \(globalScale)
+                                    waveAmp: \(waveAmp)
+                                    waveFreq: \(waveFreq)
+                                    radialBumps: \(radialBumps)
+                                    -----------------------
+                                    """)
+                }
             }
         }
     }

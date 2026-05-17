@@ -34,7 +34,7 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
                             constant Uniforms &uniforms [[buffer(1)]]) {
     VertexOut out;
     
-    // 1. Get the original point and stretch its Z-axis length!
+    // 1. Get the original point and stretch its Z-axis length
     float3 pos = in.position;
     pos.z *= uniforms.tubeLength;
     
@@ -42,58 +42,67 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
     float theta = atan2(pos.y, pos.x);
     float baseRadius = length(pos.xy);
     
-    // 3. THE ORGANIC CHAOS MATH
-    // We stack multiple high-frequency layers based on prime numbers
-    // to create a non-repeating, complex mesh of fibers.
+    // --- SEAM FIX 1: CYCLIC Z ---
+    // Your Swift code generates a cylinder with length 0.5 (Z goes from -0.25 to 0.25).
+    // We normalize this to a 0.0 to 1.0 range, then wrap it in a cosine wave so
+    // the front and back edges of the cylinder match perfectly.
+    float zNormalized = (in.position.z + 0.25) * 2.0;
+    float cyclicZ = cos(zNormalized * 2.0 * 3.14159265);
+
+    // --- SEAM FIX 2: INTEGER THETA LOOP ---
+    // Every frequency multiplier attached to 'theta' MUST be an integer.
+    float baseRadialInt = round(uniforms.radialBumps);
+    if (baseRadialInt < 1.0) baseRadialInt = 1.0;
     
-    // State 1: Standard, Uniform Wobble (Low complexity)
+    // 3. THE ORGANIC CHAOS MATH
+    // State 1: Standard, Uniform Wobble
     float baseBulgeFreq = uniforms.lengthWaveFreq;
     float baseBulgeAmp = uniforms.lengthWaveAmp;
-    float wobbleBulge = sin(pos.z * baseBulgeFreq - uniforms.time * 2.0) * baseBulgeAmp;
+    float wobbleBulge = sin(cyclicZ * baseBulgeFreq - uniforms.time * 2.0) * baseBulgeAmp;
     
     float baseRidgeFreq = uniforms.lengthWaveFreq * 1.5;
     float baseRidgeAmp = uniforms.lengthWaveAmp * 0.4;
-    float wobbleRidges = cos(theta * uniforms.radialBumps + pos.z * baseRidgeFreq + uniforms.time) * baseRidgeAmp;
+    float wobbleRidges = cos(theta * baseRadialInt + cyclicZ * baseRidgeFreq + uniforms.time) * baseRidgeAmp;
     float standardWobble = wobbleBulge + wobbleRidges;
 
-    // State 2: Layered Organic Chaos (High complexity)
-    // We use your sliders to modulate the frequencies and speed globally.
+    // State 2: Layered Organic Chaos
     float globalComplexityFactor = uniforms.chaosComplexity;
     float globalSpeedFactor = uniforms.chaosSpeed;
     
-    // --- Turbulence Layer 1: Slow, big, twisted ridges ---
+    // --- Turbulence Layer 1 ---
     float t1 = (uniforms.time * 0.8 * globalSpeedFactor);
-    float f1 = (uniforms.radialBumps * 0.7 * globalComplexityFactor);
+    float f1 = round(uniforms.radialBumps * 0.7 * globalComplexityFactor);
+    if (f1 < 1.0) f1 = 1.0;
     float chaos1Amp = uniforms.lengthWaveAmp * 0.8;
-    float chaos1 = sin(theta * f1 + pos.z * 3.1 + t1) * chaos1Amp;
+    float chaos1 = sin(theta * f1 + cyclicZ * 3.1 + t1) * chaos1Amp;
     
-    // --- Turbulence Layer 2: Fast, tight ripples ---
+    // --- Turbulence Layer 2 ---
     float t2 = (uniforms.time * 1.5 * globalSpeedFactor);
-    float f2 = (uniforms.radialBumps * 1.3 * globalComplexityFactor);
+    float f2 = round(uniforms.radialBumps * 1.3 * globalComplexityFactor);
+    if (f2 < 1.0) f2 = 1.0;
     float chaos2Amp = uniforms.lengthWaveAmp * 0.4;
-    float chaos2 = cos(theta * f2 - pos.z * 7.3 - t2) * chaos2Amp;
+    float chaos2 = cos(theta * f2 - cyclicZ * 7.3 - t2) * chaos2Amp;
     
-    // --- Turbulence Layer 3: The chaotic fibers (highest complexity) ---
+    // --- Turbulence Layer 3 ---
     float t3 = (uniforms.time * 2.5 * globalSpeedFactor);
-    float f3 = (uniforms.radialBumps * 2.1 * globalComplexityFactor);
+    float f3 = round(uniforms.radialBumps * 2.1 * globalComplexityFactor);
+    if (f3 < 1.0) f3 = 1.0;
     float chaos3Amp = uniforms.lengthWaveAmp * 0.15;
-    // We blend multiple prime-number frequencies together for the chaos
-    float chaos3 = sin(theta * f3 + pos.z * 11.7 + t3) * cos(theta * 3.1 + pos.z * 13.1 - t2) *
-                   sin(theta * 19.3 - t3) * chaos3Amp;
+    
+    // Note: The hardcoded multipliers inside this function (3.0, 19.0) are also integers now.
+    float chaos3 = sin(theta * f3 + cyclicZ * 11.7 + t3) * cos(theta * 3.0 + cyclicZ * 13.1 - t2) * sin(theta * 19.0 - t3) * chaos3Amp;
                    
-    // Stack the layers together
     float totalChaos = chaos1 + chaos2 + chaos3;
 
-    // --- The Master Mix: Smoothly blend from standard to organic chaotic state ---
-    // You can move the 'chaosLayerMix' slider from 0.0 to 1.0 to find the perfect mix
+    // The Master Mix
     float combinedWobble = mix(standardWobble, totalChaos, uniforms.chaosLayerMix);
-                   
+                       
     // 4. Apply the dynamic distortion
     float newRadius = baseRadius + combinedWobble;
     pos.x = newRadius * cos(theta);
     pos.y = newRadius * sin(theta);
     
-    // 5. GLOBAL SCALE: Shrink or grow the entire object
+    // 5. GLOBAL SCALE
     pos *= uniforms.globalScale;
     
     // 6. Project to the screen
@@ -105,11 +114,15 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
 
 // MARK: - Fragment Shader
 fragment float4 fragmentMain(VertexOut in [[stage_in]]) {
-    float3 deepPurple = float3(0.5, 0.1, 1.0);
-    float3 brightPeach = float3(1.0, 0.6, 0.3);
+    float3 softLavender = float3(0.7, 0.6, 1.0);
+    float3 softPeach = float3(1.0, 0.8, 0.7);
     
     float mixFactor = (in.localPosition.x + 1.0) * 0.5;
-    float3 wireColor = mix(deepPurple, brightPeach, mixFactor);
+    float3 wireColor = mix(softLavender, softPeach, mixFactor);
     
-    return float4(wireColor, 1.0);
+    // DROP THIS significantly.
+    // Because hundreds of lines overlap, a tiny alpha keeps them see-through!
+    float targetAlpha = 0.08;
+    
+    return float4(wireColor, targetAlpha);
 }
