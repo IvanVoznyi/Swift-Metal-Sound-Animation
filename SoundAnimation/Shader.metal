@@ -1,6 +1,48 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// MARK: - Mathematical & Geometry Constants
+constant float TwoPi = 2.0 * M_PI_F; // 2.0 * Pi
+constant float BaseZOffset = 0.25; // Original Z space bounds (-0.25 to 0.25)
+constant float ZNormalizationScale = 2.0;
+constant float MinimumBumps = 1.0;
+
+// MARK: - Standard Wobble Constants
+constant float StandardTimeScale = 2.0;
+constant float RidgeFreqMultiplier = 1.5;
+constant float RidgeAmpMultiplier = 0.4;
+
+// MARK: - Chaos Layer 1 Constants (Low Frequency, Large Amplitude)
+constant float Chaos1TimeScale = 0.8;
+constant float Chaos1FreqMultiplier = 0.7;
+constant float Chaos1AmpMultiplier = 0.8;
+constant float Chaos1ZPhase = 3.1;
+
+// MARK: - Chaos Layer 2 Constants (Mid Frequency, Medium Amplitude)
+constant float Chaos2TimeScale = 1.5;
+constant float Chaos2FreqMultiplier = 1.3;
+constant float Chaos2AmpMultiplier = 0.4;
+constant float Chaos2ZPhase = 7.3;
+
+// MARK: - Chaos Layer 3 Constants (High Frequency, Low Amplitude)
+constant float Chaos3TimeScale = 2.5;
+constant float Chaos3FreqMultiplier = 2.1;
+constant float Chaos3AmpMultiplier = 0.15;
+constant float Chaos3ZPhaseA = 11.7;
+constant float Chaos3ThetaScaleB = 3.0;
+constant float Chaos3ZPhaseB = 13.1;
+constant float Chaos3ThetaScaleC = 19.0;
+
+// MARK: - Fragment Appearance Constants
+constant float ColorMixSpatialShift = 1.0; // Shifts X from [-1, 1] range
+constant float ColorMixSpatialScale = 0.5; // Scales X to [0, 1] range
+
+constant float LayerTypeSilk = 0.0;
+constant float SilkAlpha = 0.008;
+constant float WireAlpha = 0.05;
+
+
+// MARK: - Data Structures
 struct VertexIn {
     float3 position [[attribute(0)]];
 };
@@ -8,10 +50,8 @@ struct VertexIn {
 struct VertexOut {
     float4 position [[position]];
     float3 localPosition;
-    float waveIntensity; // <-- ADD THIS LINE
 };
 
-// Expanded Uniforms to match the Swift controls
 struct Uniforms {
     float4x4 modelViewProjectionMatrix;
     float time;
@@ -20,14 +60,13 @@ struct Uniforms {
     float radialBumps;
     float tubeLength;
     float globalScale;
-    
-    // NEW: We expanded these for the organic chaos math
-    // chaosComplexity: 1.0 to 10.0 (default 1.0)
-    // chaosSpeed: 1.0 to 5.0 (default 1.0)
-    // chaosLayerMix: 0.0 to 1.0 (default 0.0)
+
     float chaosComplexity;
     float chaosSpeed;
     float chaosLayerMix;
+    
+    float3 colorPrimary;
+    float3 colorSecondary;
 };
 
 // MARK: - Vertex Shader (The High-Frequency Chaos Engine)
@@ -44,25 +83,21 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
     float baseRadius = length(pos.xy);
     
     // --- SEAM FIX 1: CYCLIC Z ---
-    // Your Swift code generates a cylinder with length 0.5 (Z goes from -0.25 to 0.25).
-    // We normalize this to a 0.0 to 1.0 range, then wrap it in a cosine wave so
-    // the front and back edges of the cylinder match perfectly.
-    float zNormalized = (in.position.z + 0.25) * 2.0;
-    float cyclicZ = cos(zNormalized * 2.0 * 3.14159265);
+    float zNormalized = (in.position.z + BaseZOffset) * ZNormalizationScale;
+    float cyclicZ = cos(zNormalized * TwoPi);
 
     // --- SEAM FIX 2: INTEGER THETA LOOP ---
-    // Every frequency multiplier attached to 'theta' MUST be an integer.
     float baseRadialInt = round(uniforms.radialBumps);
-    if (baseRadialInt < 1.0) baseRadialInt = 1.0;
+    if (baseRadialInt < MinimumBumps) baseRadialInt = MinimumBumps;
     
     // 3. THE ORGANIC CHAOS MATH
     // State 1: Standard, Uniform Wobble
     float baseBulgeFreq = uniforms.lengthWaveFreq;
     float baseBulgeAmp = uniforms.lengthWaveAmp;
-    float wobbleBulge = sin(cyclicZ * baseBulgeFreq - uniforms.time * 2.0) * baseBulgeAmp;
+    float wobbleBulge = sin(cyclicZ * baseBulgeFreq - uniforms.time * StandardTimeScale) * baseBulgeAmp;
     
-    float baseRidgeFreq = uniforms.lengthWaveFreq * 1.5;
-    float baseRidgeAmp = uniforms.lengthWaveAmp * 0.4;
+    float baseRidgeFreq = uniforms.lengthWaveFreq * RidgeFreqMultiplier;
+    float baseRidgeAmp = uniforms.lengthWaveAmp * RidgeAmpMultiplier;
     float wobbleRidges = cos(theta * baseRadialInt + cyclicZ * baseRidgeFreq + uniforms.time) * baseRidgeAmp;
     float standardWobble = wobbleBulge + wobbleRidges;
 
@@ -71,33 +106,34 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
     float globalSpeedFactor = uniforms.chaosSpeed;
     
     // --- Turbulence Layer 1 ---
-    float t1 = (uniforms.time * 0.8 * globalSpeedFactor);
-    float f1 = round(uniforms.radialBumps * 0.7 * globalComplexityFactor);
-    if (f1 < 1.0) f1 = 1.0;
-    float chaos1Amp = uniforms.lengthWaveAmp * 0.8;
-    float chaos1 = sin(theta * f1 + cyclicZ * 3.1 + t1) * chaos1Amp;
+    float t1 = (uniforms.time * Chaos1TimeScale * globalSpeedFactor);
+    float f1 = round(uniforms.radialBumps * Chaos1FreqMultiplier * globalComplexityFactor);
+    if (f1 < MinimumBumps) f1 = MinimumBumps;
+    float chaos1Amp = uniforms.lengthWaveAmp * Chaos1AmpMultiplier;
+    float chaos1 = sin(theta * f1 + cyclicZ * Chaos1ZPhase + t1) * chaos1Amp;
     
     // --- Turbulence Layer 2 ---
-    float t2 = (uniforms.time * 1.5 * globalSpeedFactor);
-    float f2 = round(uniforms.radialBumps * 1.3 * globalComplexityFactor);
-    if (f2 < 1.0) f2 = 1.0;
-    float chaos2Amp = uniforms.lengthWaveAmp * 0.4;
-    float chaos2 = cos(theta * f2 - cyclicZ * 7.3 - t2) * chaos2Amp;
+    float t2 = (uniforms.time * Chaos2TimeScale * globalSpeedFactor);
+    float f2 = round(uniforms.radialBumps * Chaos2FreqMultiplier * globalComplexityFactor);
+    if (f2 < MinimumBumps) f2 = MinimumBumps;
+    float chaos2Amp = uniforms.lengthWaveAmp * Chaos2AmpMultiplier;
+    float chaos2 = cos(theta * f2 - cyclicZ * Chaos2ZPhase - t2) * chaos2Amp;
     
     // --- Turbulence Layer 3 ---
-    float t3 = (uniforms.time * 2.5 * globalSpeedFactor);
-    float f3 = round(uniforms.radialBumps * 2.1 * globalComplexityFactor);
-    if (f3 < 1.0) f3 = 1.0;
-    float chaos3Amp = uniforms.lengthWaveAmp * 0.15;
+    float t3 = (uniforms.time * Chaos3TimeScale * globalSpeedFactor);
+    float f3 = round(uniforms.radialBumps * Chaos3FreqMultiplier * globalComplexityFactor);
+    if (f3 < MinimumBumps) f3 = MinimumBumps;
+    float chaos3Amp = uniforms.lengthWaveAmp * Chaos3AmpMultiplier;
     
-    // Note: The hardcoded multipliers inside this function (3.0, 19.0) are also integers now.
-    float chaos3 = sin(theta * f3 + cyclicZ * 11.7 + t3) * cos(theta * 3.0 + cyclicZ * 13.1 - t2) * sin(theta * 19.0 - t3) * chaos3Amp;
-                   
+    float chaos3 = sin(theta * f3 + cyclicZ * Chaos3ZPhaseA + t3) *
+                   cos(theta * Chaos3ThetaScaleB + cyclicZ * Chaos3ZPhaseB - t2) *
+                   sin(theta * Chaos3ThetaScaleC - t3) * chaos3Amp;
+                    
     float totalChaos = chaos1 + chaos2 + chaos3;
 
     // The Master Mix
     float combinedWobble = mix(standardWobble, totalChaos, uniforms.chaosLayerMix);
-                       
+                        
     // 4. Apply the dynamic distortion
     float newRadius = baseRadius + combinedWobble;
     pos.x = newRadius * cos(theta);
@@ -107,10 +143,9 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
     pos *= uniforms.globalScale;
     
     // 6. Project to the screen
+    // Note: 1.0 represents the standard W component for 3D point projection
     out.position = uniforms.modelViewProjectionMatrix * float4(pos, 1.0);
     out.localPosition = pos;
-    
-    out.waveIntensity = combinedWobble;
     
     return out;
 }
@@ -121,22 +156,14 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
                              constant float &layerType   [[buffer(2)]]) {
     
     // Soft Pastel Gradients
-    float3 softLavender = float3(0.7, 0.6, 1.0);
-    float3 softPeach = float3(1.0, 0.8, 0.7);
-    float mixFactor = (in.localPosition.x + 1.0) * 0.5;
-    float3 baseColor = mix(softLavender, softPeach, mixFactor);
-    
-    if (layerType == 0.0) {
+    float mixFactor = (in.localPosition.x + ColorMixSpatialShift) * ColorMixSpatialScale;
+    float3 baseColor = mix(uniforms.colorPrimary, uniforms.colorSecondary, mixFactor);
+
+    if (layerType == LayerTypeSilk) {
         // --- SILK LAYER SETTINGS ---
-        // Give the background solid mesh an incredibly soft, faint opacity sheet
-        float silkAlpha = 0.008;
-        return float4(baseColor, silkAlpha);
-        
+        return float4(baseColor, SilkAlpha);
     } else {
         // --- RING LINES LAYER SETTINGS ---
-        // Give the individual 2350 x 1450 strands a slightly higher,
-        // distinct alpha so they act like sharp fibers on top of the silk fog
-        float wireAlpha = 0.03;
-        return float4(baseColor, wireAlpha);
+        return float4(baseColor, WireAlpha);
     }
 }

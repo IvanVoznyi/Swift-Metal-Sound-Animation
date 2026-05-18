@@ -1,10 +1,3 @@
-//
-//  ContentView.swift
-//  SoundAnimation
-//
-//  Created by Ivan Voznyi on 5/17/26.
-//
-
 import SwiftUI
 
 // MARK: - App UI
@@ -23,28 +16,25 @@ struct ContentView: View {
     // NEW: Component states tied to the sliders
     @State private var chaosComplexity: Float = 1.3174603
     @State private var chaosSpeed: Float = 1.0
-    @State private var chaosLayerMix: Float = 0.5 // Start partially mixed to see the effect immediately
+    @State private var chaosLayerMix: Float = 0.5
     
-    //    chaosLayerMix: 0.35978836
-    //    chaosComplexity: 1.3174603
-    //    chaosSpeed: 1.0
-    //    tubeLength: 1.0
-    //    globalScale: 1.0
-    //    waveAmp: 0.11560847
-    //    waveFreq: 6.8333335
-    //    radialBumps: 4.0
     
     var body: some View {
         ZStack {
             Color(red: 0.08, green: 0.08, blue: 0.12).ignoresSafeArea()
             
             VStack(spacing: 0) {
-                // 3D Engine Canvas Frame
                 MetalTubeView(
-                    rotationX: dragRotationX, rotationY: dragRotationY,
-                    waveAmp: waveAmp, waveFreq: waveFreq, radialBumps: radialBumps,
-                    tubeLength: tubeLength, globalScale: globalScale,
-                    chaosComplexity: chaosComplexity, chaosSpeed: chaosSpeed, chaosLayerMix: chaosLayerMix
+                    rotationX: dragRotationX,
+                    rotationY: dragRotationY,
+                    waveAmp: waveAmp,
+                    waveFreq: waveFreq,
+                    radialBumps: radialBumps,
+                    tubeLength: tubeLength,
+                    globalScale: globalScale,
+                    chaosComplexity: chaosComplexity,
+                    chaosSpeed: chaosSpeed,
+                    chaosLayerMix: chaosLayerMix
                 )
                 .gesture(
                     DragGesture()

@@ -1,6 +1,86 @@
 import SwiftUI
 import MetalKit
 import simd
+import Accelerate
+
+#if os(macOS)
+typealias MetalViewRepresentable = NSViewRepresentable
+#else
+typealias MetalViewRepresentable = UIViewRepresentable
+#endif
+
+// MARK: - SwiftUI Bridge
+struct MetalTubeView: MetalViewRepresentable {
+    var rotationX: Float = 0.0
+    var rotationY: Float = 0.0
+    var waveAmp: Float = 0.11560847
+    var waveFreq: Float = 6.8333335
+    var radialBumps: Float = 4.0
+    var tubeLength: Float = 0.5
+    var globalScale: Float = 1.8488095
+    
+    // NEW: Bridge parameters
+    var chaosComplexity: Float = 1.3174603
+    var chaosSpeed: Float = 1.0
+    var chaosLayerMix: Float = 0.35978836
+    
+    var colorPrimary: Color = Color(red: 0.7, green: 0.6, blue: 1.0)
+    var colorSecondary: Color = Color(red: 1.0, green: 0.8, blue: 0.7)
+    
+    class Coordinator { var renderer: Renderer? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    
+#if os(macOS)
+    func makeNSView(context: Context) -> MTKView {
+        return setupMTKView(context: context)
+    }
+    
+    func updateNSView(_ nsView: MTKView, context: Context) {
+        updateRenderer(nsView, context: context)
+    }
+#else
+    func makeUIView(context: Context) -> MTKView {
+        return setupMTKView(context: context)
+    }
+    
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        updateRenderer(uiView, context: context)
+    }
+#endif
+    
+    private func setupMTKView(context: Context) -> MTKView {
+        let mtkView = MTKView()
+        mtkView.device = MTLCreateSystemDefaultDevice()
+        mtkView.colorPixelFormat = .bgra8Unorm
+        mtkView.preferredFramesPerSecond = 60
+        mtkView.clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+        
+        if let renderer = Renderer(metalView: mtkView) {
+            mtkView.delegate = renderer
+            context.coordinator.renderer = renderer
+        }
+        return mtkView
+    }
+    
+    private func updateRenderer(_ view: MTKView, context: Context) {
+        if let renderer = context.coordinator.renderer {
+            renderer.dragRotationX = rotationX
+            renderer.dragRotationY = rotationY
+            renderer.waveAmp = waveAmp
+            renderer.waveFreq = waveFreq
+            renderer.radialBumps = radialBumps
+            renderer.tubeLength = tubeLength
+            renderer.globalScale = globalScale
+            
+            renderer.chaosComplexity = chaosComplexity
+            renderer.chaosSpeed = chaosSpeed
+            renderer.chaosLayerMix = chaosLayerMix
+            
+            renderer.colorPrimary = colorPrimary.simd3
+            renderer.colorSecondary = colorSecondary.simd3
+        }
+    }
+}
 
 // MARK: - 3D Math & Geometry
 struct MatrixMath {
@@ -29,69 +109,136 @@ struct MatrixMath {
 }
 
 class TubeGenerator {
-    static func generateCylinder(baseRadius: Float, length: Float, radialSegments: Int, lengthSegments: Int) -> [SIMD3<Float>] {
-        var vertices: [SIMD3<Float>] = []
-        let halfLength = length / 2.0
+    
+    private static func circlePoints(radius: Float, segments: Int) -> [SIMD2<Float>] {
+        let angleStep = 2.0 * Float.pi / Float(segments)
         
-        for i in 0..<lengthSegments {
-            let z1 = -halfLength + (Float(i) / Float(lengthSegments)) * length
-            let z2 = -halfLength + (Float(i + 1) / Float(lengthSegments)) * length
-            
-            for j in 0...radialSegments {
-                let theta = Float(j) * 2.0 * .pi / Float(radialSegments)
-                let cosTheta = cos(theta)
-                let sinTheta = sin(theta)
+        // Build all angles at once, then batch-compute sin/cos via vForce
+        let angles = (0..<segments).map { Float($0) * angleStep }
+        let cosValues = vForce.cos(angles)           // SIMD batch — much faster than per-element cos()
+        let sinValues = vForce.sin(angles)
+        
+        // Batch-multiply radius in one vDSP pass instead of per-element
+        let xs = vDSP.multiply(radius, cosValues)
+        let ys = vDSP.multiply(radius, sinValues)
+        
+        return (0..<segments).map { SIMD2<Float>(xs[$0], ys[$0]) }
+    }
+    
+    static func generateMesh(baseRadius: Float, length: Float, radialSegments: Int, lengthSegments: Int) -> [SIMD3<Float>] {
+        let points = circlePoints(radius: baseRadius, segments: radialSegments)
+        
+        // Same count as old vertices.count / 2
+        let totalVertices = lengthSegments * radialSegments
+        var vertices = [SIMD3<Float>](repeating: .zero, count: totalVertices)
+        
+        let halfLength = length / 2.0
+        let zStep = length / Float(lengthSegments)
+        
+        vertices.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: lengthSegments) { i in
+                let z = -halfLength + Float(i) * zStep
+                let base = i * radialSegments   // no *2
                 
-                vertices.append(SIMD3<Float>(baseRadius * cosTheta, baseRadius * sinTheta, z1))
-                vertices.append(SIMD3<Float>(baseRadius * cosTheta, baseRadius * sinTheta, z2))
+                for j in 0..<radialSegments {
+                    buffer[base + j] = SIMD3<Float>(points[j].x, points[j].y, z)
+                }
             }
         }
         return vertices
     }
     
     static func generateRings(baseRadius: Float, length: Float, radialSegments: Int, lengthSegments: Int) -> [SIMD3<Float>] {
-        var vertices: [SIMD3<Float>] = []
-        let halfLength = length / 2.0
+        let points = circlePoints(radius: baseRadius, segments: radialSegments)
+        let ringCount = lengthSegments + 1
+        let totalVertices = ringCount * radialSegments * 2
+        var vertices = [SIMD3<Float>](repeating: .zero, count: totalVertices)
         
-        for i in 0...lengthSegments {
-            // Calculate Z depth for this specific isolated ring
-            let z = -halfLength + (Float(i) / Float(lengthSegments)) * length
-            
-            for j in 0..<radialSegments {
-                // Point A (Current segment start)
-                let theta1 = Float(j) * 2.0 * .pi / Float(radialSegments)
+        let halfLength = length / 2.0
+        let zStep = length / Float(lengthSegments)
+        
+        vertices.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: ringCount) { i in
+                let z = -halfLength + Float(i) * zStep
+                let base = i * radialSegments * 2
                 
-                // Point B (Next segment start)
-                let theta2 = Float(j + 1) * 2.0 * .pi / Float(radialSegments)
-                
-                let p1 = SIMD3<Float>(baseRadius * cos(theta1), baseRadius * sin(theta1), z)
-                let p2 = SIMD3<Float>(baseRadius * cos(theta2), baseRadius * sin(theta2), z)
-                
-                // CRITICAL: Append as independent line pairs.
-                // When j reaches (radialSegments - 1), theta2 naturally hits 2*pi,
-                // closing the circle perfectly back at the first point without jumping rings!
-                vertices.append(p1)
-                vertices.append(p2)
+                // Avoid % inside the hot loop — handle wrap-around once, outside
+                for j in 0..<(radialSegments - 1) {
+                    let p1 = points[j]
+                    let p2 = points[j + 1]
+                    buffer[base + j * 2]     = SIMD3<Float>(p1.x, p1.y, z)
+                    buffer[base + j * 2 + 1] = SIMD3<Float>(p2.x, p2.y, z)
+                }
+                // Last segment wraps back to points[0]
+                let last = radialSegments - 1
+                let pLast = points[last]
+                buffer[base + last * 2]     = SIMD3<Float>(pLast.x, pLast.y, z)
+                buffer[base + last * 2 + 1] = SIMD3<Float>(points[0].x, points[0].y, z)
             }
         }
         return vertices
     }
 }
 
-// MARK: - Metal Setup
 struct Uniforms {
     var modelViewProjectionMatrix: simd_float4x4
+    
     var time: Float
     var lengthWaveAmp: Float
     var lengthWaveFreq: Float
     var radialBumps: Float
+    
     var tubeLength: Float
     var globalScale: Float
-    
-    // UPDATED: Perfect 1:1 match with your new Metal layout parameters
     var chaosComplexity: Float
     var chaosSpeed: Float
+    
     var chaosLayerMix: Float
+    
+    // --- MEMORY ALIGNMENT PADDING ---
+    // The floats above take up 36 bytes (9 * 4).
+    // SIMD3<Float> requires a 16-byte boundary, so we need 12 bytes of padding
+    // to push the next variable to exactly the 48-byte mark.
+    private var _padding1: Float = 0
+    private var _padding2: Float = 0
+    private var _padding3: Float = 0
+    
+    // Now these will sit perfectly in memory where Metal expects them!
+    var colorPrimary: SIMD3<Float>
+    var colorSecondary: SIMD3<Float>
+    
+    init(modelViewProjectionMatrix: simd_float4x4,
+         time: Float,
+         lengthWaveAmp: Float,
+         lengthWaveFreq: Float,
+         radialBumps: Float,
+         tubeLength: Float,
+         globalScale: Float,
+         chaosComplexity: Float,
+         chaosSpeed: Float,
+         chaosLayerMix: Float,
+         colorPrimary: SIMD3<Float>,
+         colorSecondary: SIMD3<Float>) {
+        
+        self.modelViewProjectionMatrix = modelViewProjectionMatrix
+        self.time = time
+        self.lengthWaveAmp = lengthWaveAmp
+        self.lengthWaveFreq = lengthWaveFreq
+        self.radialBumps = radialBumps
+        self.tubeLength = tubeLength
+        self.globalScale = globalScale
+        self.chaosComplexity = chaosComplexity
+        self.chaosSpeed = chaosSpeed
+        self.chaosLayerMix = chaosLayerMix
+        
+        self.colorPrimary = colorPrimary
+        self.colorSecondary = colorSecondary
+        
+        // Ensure padding is zeroed out
+        self._padding1 = 0
+        self._padding2 = 0
+        self._padding3 = 0
+    }
 }
 
 class Renderer: NSObject, MTKViewDelegate {
@@ -119,6 +266,18 @@ class Renderer: NSObject, MTKViewDelegate {
     var chaosSpeed: Float = 1.0
     var chaosLayerMix: Float = 0.35978836
     
+    var colorPrimary: SIMD3<Float> = SIMD3<Float>(0.7, 0.6, 1.0)
+    var colorSecondary: SIMD3<Float> = SIMD3<Float>(1.0, 0.8, 0.7)
+    
+    private let baseTubeRadius: Float = 0.6
+    private let baseTubeLength: Float = 0.5
+    private let ringsRadialSegments: Int = 4350
+    private let ringsLengthSegments: Int = 2450
+    private let ringsDrawStart: Int = 0
+    // Derived — computed once at class level, never again
+    private lazy var ringsDrawCount: Int = { ringsLengthSegments / 2 }()
+    private lazy var verticesPerRing: Int = { ringsRadialSegments * 2 }()
+    
     init?(metalView: MTKView) {
         super.init()
         self.device = metalView.device
@@ -145,13 +304,23 @@ class Renderer: NSObject, MTKViewDelegate {
         
         do { pipelineState = try device.makeRenderPipelineState(descriptor: pipelineDescriptor) } catch { return nil }
         
-        let vertices = TubeGenerator.generateCylinder(baseRadius: 0.6, length: 0.5, radialSegments: 350, lengthSegments: 450)
-        self.vertexCount = vertices.count / 2
+        let vertices = TubeGenerator.generateMesh(
+            baseRadius: baseTubeRadius,
+            length: baseTubeLength,
+            radialSegments: 350,
+            lengthSegments: 450
+        )
+        self.vertexCount = vertices.count
         let cylinderSize = vertices.count * MemoryLayout<SIMD3<Float>>.stride
         self.vertexBuffer = device.makeBuffer(bytes: vertices, length: cylinderSize, options: .storageModeShared)
         
-        let verticesRings = TubeGenerator.generateRings(baseRadius: 0.6, length: 0.5, radialSegments: 2350, lengthSegments: 1450)
-        self.ringsVertexCount = verticesRings.count / 2
+        let verticesRings = TubeGenerator.generateRings(
+            baseRadius: baseTubeRadius,
+            length: baseTubeLength,
+            radialSegments: ringsRadialSegments,
+            lengthSegments: ringsLengthSegments
+        )
+        self.ringsVertexCount = verticesRings.count
         let ringsSize = verticesRings.count * MemoryLayout<SIMD3<Float>>.stride
         self.ringsBuffer = device.makeBuffer(bytes: verticesRings, length: ringsSize, options: .storageModeShared)
         
@@ -183,7 +352,9 @@ class Renderer: NSObject, MTKViewDelegate {
             globalScale: globalScale,
             chaosComplexity: chaosComplexity,
             chaosSpeed: chaosSpeed,
-            chaosLayerMix: chaosLayerMix
+            chaosLayerMix: chaosLayerMix,
+            colorPrimary: colorPrimary,
+            colorSecondary: colorSecondary
         )
         
         renderEncoder.setRenderPipelineState(pipelineState)
@@ -206,8 +377,12 @@ class Renderer: NSObject, MTKViewDelegate {
         renderEncoder.setFragmentBytes(&layerType, length: MemoryLayout<Float>.stride, index: 2)
         
         renderEncoder.setVertexBuffer(ringsBuffer, offset: 0, index: 0)
-        renderEncoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: ringsVertexCount) // CRITICAL: Must match generateRings data layout
         
+        renderEncoder.drawPrimitives(
+            type: .line,
+            vertexStart: ringsDrawStart * verticesPerRing,
+            vertexCount: ringsDrawCount * verticesPerRing
+        )
         // --- Close loop ---
         renderEncoder.endEncoding()
         commandBuffer.present(drawable)
@@ -217,51 +392,25 @@ class Renderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 }
 
-// MARK: - SwiftUI Bridge
-struct MetalTubeView: UIViewRepresentable {
-    var rotationX: Float
-    var rotationY: Float
-    var waveAmp: Float
-    var waveFreq: Float
-    var radialBumps: Float
-    var tubeLength: Float
-    var globalScale: Float
-    
-    // NEW: Bridge parameters
-    var chaosComplexity: Float
-    var chaosSpeed: Float
-    var chaosLayerMix: Float
-    
-    class Coordinator { var renderer: Renderer? }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    
-    func makeUIView(context: Context) -> MTKView {
-        let mtkView = MTKView()
-        mtkView.device = MTLCreateSystemDefaultDevice()
-        mtkView.colorPixelFormat = .bgra8Unorm
-        mtkView.preferredFramesPerSecond = 60
-        mtkView.clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+extension Color {
+    /// Converts a SwiftUI Color into a SIMD3<Float> (RGB) for Metal shaders.
+    var simd3: SIMD3<Float> {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
         
-        if let renderer = Renderer(metalView: mtkView) {
-            mtkView.delegate = renderer
-            context.coordinator.renderer = renderer
-        }
-        return mtkView
-    }
-    
-    func updateUIView(_ uiView: MTKView, context: Context) {
-        context.coordinator.renderer?.dragRotationX = rotationX
-        context.coordinator.renderer?.dragRotationY = rotationY
-        context.coordinator.renderer?.waveAmp = waveAmp
-        context.coordinator.renderer?.waveFreq = waveFreq
-        context.coordinator.renderer?.radialBumps = radialBumps
-        context.coordinator.renderer?.tubeLength = tubeLength
-        context.coordinator.renderer?.globalScale = globalScale
+        #if canImport(UIKit)
+        // iOS, tvOS, visionOS
+        UIColor(self).getRed(&red, green: &green, blue: &blue, alpha: nil)
         
-        // Feed the real-time adjustments smoothly into the live frame buffer loop
-        context.coordinator.renderer?.chaosComplexity = chaosComplexity
-        context.coordinator.renderer?.chaosSpeed = chaosSpeed
-        context.coordinator.renderer?.chaosLayerMix = chaosLayerMix
+        #elseif canImport(AppKit)
+        // macOS
+        // Note: NSColor requires conversion to a standard RGB color space first
+        let nsColor = NSColor(self).usingColorSpace(.deviceRGB) ?? NSColor(red: 0, green: 0, blue: 0, alpha: 1)
+        nsColor.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        #endif
+        
+        return SIMD3<Float>(Float(red), Float(green), Float(blue))
     }
 }
 
