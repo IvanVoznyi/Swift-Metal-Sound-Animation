@@ -48,6 +48,34 @@ class TubeGenerator {
         }
         return vertices
     }
+    
+    static func generateRings(baseRadius: Float, length: Float, radialSegments: Int, lengthSegments: Int) -> [SIMD3<Float>] {
+        var vertices: [SIMD3<Float>] = []
+        let halfLength = length / 2.0
+        
+        for i in 0...lengthSegments {
+            // Calculate Z depth for this specific isolated ring
+            let z = -halfLength + (Float(i) / Float(lengthSegments)) * length
+            
+            for j in 0..<radialSegments {
+                // Point A (Current segment start)
+                let theta1 = Float(j) * 2.0 * .pi / Float(radialSegments)
+                
+                // Point B (Next segment start)
+                let theta2 = Float(j + 1) * 2.0 * .pi / Float(radialSegments)
+                
+                let p1 = SIMD3<Float>(baseRadius * cos(theta1), baseRadius * sin(theta1), z)
+                let p2 = SIMD3<Float>(baseRadius * cos(theta2), baseRadius * sin(theta2), z)
+                
+                // CRITICAL: Append as independent line pairs.
+                // When j reaches (radialSegments - 1), theta2 naturally hits 2*pi,
+                // closing the circle perfectly back at the first point without jumping rings!
+                vertices.append(p1)
+                vertices.append(p2)
+            }
+        }
+        return vertices
+    }
 }
 
 // MARK: - Metal Setup
@@ -70,8 +98,13 @@ class Renderer: NSObject, MTKViewDelegate {
     var device: MTLDevice!
     var commandQueue: MTLCommandQueue!
     var pipelineState: MTLRenderPipelineState!
+    
     var vertexBuffer: MTLBuffer!
     var vertexCount: Int = 0
+    
+    var ringsBuffer: MTLBuffer!
+    var ringsVertexCount: Int = 0
+    
     var startDate = Date()
     
     var dragRotationX: Float = 0
@@ -82,35 +115,25 @@ class Renderer: NSObject, MTKViewDelegate {
     var tubeLength: Float = 1.0
     var globalScale: Float = 1.0
     
-    // NEW: Local pipeline states for the organic chaos math
     var chaosComplexity: Float = 1.3174603
     var chaosSpeed: Float = 1.0
     var chaosLayerMix: Float = 0.35978836
     
-//    chaosLayerMix: 0.35978836
-//    chaosComplexity: 1.3174603
-//    chaosSpeed: 1.0
-//    tubeLength: 1.0
-//    globalScale: 1.0
-//    waveAmp: 0.11560847
-//    waveFreq: 6.8333335
-//    radialBumps: 4.0
-
     init?(metalView: MTKView) {
         super.init()
         self.device = metalView.device
         self.commandQueue = device.makeCommandQueue()
-
+        
         guard let library = device.makeDefaultLibrary(),
               let vertexFunction = library.makeFunction(name: "vertexMain"),
               let fragmentFunction = library.makeFunction(name: "fragmentMain") else { return nil }
-
+        
         let vertexDescriptor = MTLVertexDescriptor()
         vertexDescriptor.attributes[0].format = .float3
         vertexDescriptor.attributes[0].offset = 0
         vertexDescriptor.attributes[0].bufferIndex = 0
         vertexDescriptor.layouts[0].stride = MemoryLayout<SIMD3<Float>>.stride
-
+        
         let pipelineDescriptor = MTLRenderPipelineDescriptor()
         pipelineDescriptor.vertexFunction = vertexFunction
         pipelineDescriptor.fragmentFunction = fragmentFunction
@@ -119,20 +142,27 @@ class Renderer: NSObject, MTKViewDelegate {
         pipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
         pipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
         pipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-
+        
         do { pipelineState = try device.makeRenderPipelineState(descriptor: pipelineDescriptor) } catch { return nil }
         
-        let vertices = TubeGenerator.generateCylinder(baseRadius: 0.6, length: 0.5, radialSegments: 900, lengthSegments: 900)
-        self.vertexCount = vertices.count
+        let vertices = TubeGenerator.generateCylinder(baseRadius: 0.6, length: 0.5, radialSegments: 350, lengthSegments: 450)
+        self.vertexCount = vertices.count / 2
+        let cylinderSize = vertices.count * MemoryLayout<SIMD3<Float>>.stride
+        self.vertexBuffer = device.makeBuffer(bytes: vertices, length: cylinderSize, options: .storageModeShared)
+        
+        let verticesRings = TubeGenerator.generateRings(baseRadius: 0.6, length: 0.5, radialSegments: 2350, lengthSegments: 1450)
+        self.ringsVertexCount = verticesRings.count / 2
+        let ringsSize = verticesRings.count * MemoryLayout<SIMD3<Float>>.stride
+        self.ringsBuffer = device.makeBuffer(bytes: verticesRings, length: ringsSize, options: .storageModeShared)
         
         let dataSize = vertices.count * MemoryLayout<SIMD3<Float>>.stride
         self.vertexBuffer = device.makeBuffer(bytes: vertices, length: dataSize, options: .storageModeShared)
     }
-
+    
     func draw(in view: MTKView) {
         guard let drawable = view.currentDrawable, let descriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer(), let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
-
+        
         let time = Float(Date().timeIntervalSince(startDate))
         let aspect = Float(view.bounds.width / view.bounds.height)
         let projection = MatrixMath.perspective(fov: .pi / 3, aspect: aspect, near: 0.1, far: 20.0)
@@ -155,18 +185,35 @@ class Renderer: NSObject, MTKViewDelegate {
             chaosSpeed: chaosSpeed,
             chaosLayerMix: chaosLayerMix
         )
-
+        
         renderEncoder.setRenderPipelineState(pipelineState)
-        renderEncoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
+        
+        // Let's create a layer tag indicator
+        var layerType: Float = 0.0
+        renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
         renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-        renderEncoder.setTriangleFillMode(.lines)
+        
+        // --- DRAW CALL 1: THE SILK SOLID FIGURE ---
+        layerType = 0.0 // 0 means solid silk mesh layer
+        renderEncoder.setFragmentBytes(&layerType, length: MemoryLayout<Float>.stride, index: 2)
+        
+        renderEncoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
+        renderEncoder.setTriangleFillMode(.fill) // Solid mesh layout
         renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: vertexCount)
         
+        // --- DRAW CALL 2: THE HIGH-DENSITY HOOPS ---
+        layerType = 1.0 // 1 means sharp wire loop layer
+        renderEncoder.setFragmentBytes(&layerType, length: MemoryLayout<Float>.stride, index: 2)
+        
+        renderEncoder.setVertexBuffer(ringsBuffer, offset: 0, index: 0)
+        renderEncoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: ringsVertexCount) // CRITICAL: Must match generateRings data layout
+        
+        // --- Close loop ---
         renderEncoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
-
+    
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 }
 

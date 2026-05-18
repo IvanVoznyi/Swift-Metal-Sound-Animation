@@ -8,6 +8,7 @@ struct VertexIn {
 struct VertexOut {
     float4 position [[position]];
     float3 localPosition;
+    float waveIntensity; // <-- ADD THIS LINE
 };
 
 // Expanded Uniforms to match the Swift controls
@@ -109,20 +110,33 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
     out.position = uniforms.modelViewProjectionMatrix * float4(pos, 1.0);
     out.localPosition = pos;
     
+    out.waveIntensity = combinedWobble;
+    
     return out;
 }
 
-// MARK: - Fragment Shader
-fragment float4 fragmentMain(VertexOut in [[stage_in]]) {
+// MARK: - Fragment Shader (Dual Buffer Layout Selector)
+fragment float4 fragmentMain(VertexOut in [[stage_in]],
+                             constant Uniforms &uniforms [[buffer(1)]],
+                             constant float &layerType   [[buffer(2)]]) {
+    
+    // Soft Pastel Gradients
     float3 softLavender = float3(0.7, 0.6, 1.0);
     float3 softPeach = float3(1.0, 0.8, 0.7);
-    
     float mixFactor = (in.localPosition.x + 1.0) * 0.5;
-    float3 wireColor = mix(softLavender, softPeach, mixFactor);
+    float3 baseColor = mix(softLavender, softPeach, mixFactor);
     
-    // DROP THIS significantly.
-    // Because hundreds of lines overlap, a tiny alpha keeps them see-through!
-    float targetAlpha = 0.08;
-    
-    return float4(wireColor, targetAlpha);
+    if (layerType == 0.0) {
+        // --- SILK LAYER SETTINGS ---
+        // Give the background solid mesh an incredibly soft, faint opacity sheet
+        float silkAlpha = 0.008;
+        return float4(baseColor, silkAlpha);
+        
+    } else {
+        // --- RING LINES LAYER SETTINGS ---
+        // Give the individual 2350 x 1450 strands a slightly higher,
+        // distinct alpha so they act like sharp fibers on top of the silk fog
+        float wireAlpha = 0.03;
+        return float4(baseColor, wireAlpha);
+    }
 }
