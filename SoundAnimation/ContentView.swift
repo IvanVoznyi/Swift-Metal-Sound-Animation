@@ -1,6 +1,5 @@
 import SwiftUI
 
-// MARK: - App UI
 struct ContentView: View {
     @State private var dragRotationX: Float = 0
     @State private var dragRotationY: Float = 0
@@ -13,7 +12,6 @@ struct ContentView: View {
     @State private var tubeLength: Float = 0.5
     @State private var globalScale: Float = 1.8488095
     
-    // NEW: Component states tied to the sliders
     @State private var chaosComplexity: Float = 1.3174603
     @State private var chaosSpeed: Float = 1.0
     @State private var chaosLayerMix: Float = 0.5
@@ -48,7 +46,6 @@ struct ContentView: View {
                         }
                 )
                 
-                // Controls Panel Layout
                 ScrollView {
                     VStack(spacing: 8) {
                         Text("Interactive Vertex Displacement Engine")

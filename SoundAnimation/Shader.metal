@@ -75,77 +75,83 @@ vertex VertexOut vertexMain(VertexIn in [[stage_in]],
     VertexOut out;
     
     // 1. Get the original point and stretch its Z-axis length
-    float3 pos = in.position;
-    pos.z *= uniforms.tubeLength;
+    float3 vertexPosition = in.position;
+    vertexPosition.z *= uniforms.tubeLength;
     
     // 2. Convert to Polar Coordinates
-    float theta = atan2(pos.y, pos.x);
-    float baseRadius = length(pos.xy);
+    float polarAngle = atan2(vertexPosition.y, vertexPosition.x);
+    float initialRadius = length(vertexPosition.xy);
     
     // --- SEAM FIX 1: CYCLIC Z ---
-    float zNormalized = (in.position.z + BaseZOffset) * ZNormalizationScale;
-    float cyclicZ = cos(zNormalized * TwoPi);
+    // Maps the Z-space to a seamless cosine wave so the front and back of the tube connect perfectly.
+    float normalizedZ = (in.position.z + BaseZOffset) * ZNormalizationScale;
+    float seamlessZ = cos(normalizedZ * TwoPi);
 
     // --- SEAM FIX 2: INTEGER THETA LOOP ---
-    float baseRadialInt = round(uniforms.radialBumps);
-    if (baseRadialInt < MinimumBumps) baseRadialInt = MinimumBumps;
+    float discreteRadialBumps = round(uniforms.radialBumps);
+    if (discreteRadialBumps < MinimumBumps) discreteRadialBumps = MinimumBumps;
     
     // 3. THE ORGANIC CHAOS MATH
-    // State 1: Standard, Uniform Wobble
-    float baseBulgeFreq = uniforms.lengthWaveFreq;
-    float baseBulgeAmp = uniforms.lengthWaveAmp;
-    float wobbleBulge = sin(cyclicZ * baseBulgeFreq - uniforms.time * StandardTimeScale) * baseBulgeAmp;
     
-    float baseRidgeFreq = uniforms.lengthWaveFreq * RidgeFreqMultiplier;
-    float baseRidgeAmp = uniforms.lengthWaveAmp * RidgeAmpMultiplier;
-    float wobbleRidges = cos(theta * baseRadialInt + cyclicZ * baseRidgeFreq + uniforms.time) * baseRidgeAmp;
-    float standardWobble = wobbleBulge + wobbleRidges;
+    // State 1: Standard, Structured Geometric Distortion
+    float bulgeFrequency = uniforms.lengthWaveFreq;
+    float bulgeAmplitude = uniforms.lengthWaveAmp;
+    float bulgeDistortion = sin(seamlessZ * bulgeFrequency - uniforms.time * StandardTimeScale) * bulgeAmplitude;
+    
+    float ridgeFrequency = uniforms.lengthWaveFreq * RidgeFreqMultiplier;
+    float ridgeAmplitude = uniforms.lengthWaveAmp * RidgeAmpMultiplier;
+    float ridgeDistortion = cos(polarAngle * discreteRadialBumps + seamlessZ * ridgeFrequency + uniforms.time) * ridgeAmplitude;
+    
+    float structuredDisplacement = bulgeDistortion + ridgeDistortion;
 
-    // State 2: Layered Organic Chaos
-    float globalComplexityFactor = uniforms.chaosComplexity;
-    float globalSpeedFactor = uniforms.chaosSpeed;
+    // State 2: Layered Organic Turbulence
+    float globalComplexity = uniforms.chaosComplexity;
+    float globalSpeed = uniforms.chaosSpeed;
     
-    // --- Turbulence Layer 1 ---
-    float t1 = (uniforms.time * Chaos1TimeScale * globalSpeedFactor);
-    float f1 = round(uniforms.radialBumps * Chaos1FreqMultiplier * globalComplexityFactor);
-    if (f1 < MinimumBumps) f1 = MinimumBumps;
-    float chaos1Amp = uniforms.lengthWaveAmp * Chaos1AmpMultiplier;
-    float chaos1 = sin(theta * f1 + cyclicZ * Chaos1ZPhase + t1) * chaos1Amp;
+    // --- Turbulence Layer 1 (Low Frequency, Large Wave) ---
+    float layer1Time = (uniforms.time * Chaos1TimeScale * globalSpeed);
+    float layer1Frequency = round(uniforms.radialBumps * Chaos1FreqMultiplier * globalComplexity);
+    if (layer1Frequency < MinimumBumps) layer1Frequency = MinimumBumps;
     
-    // --- Turbulence Layer 2 ---
-    float t2 = (uniforms.time * Chaos2TimeScale * globalSpeedFactor);
-    float f2 = round(uniforms.radialBumps * Chaos2FreqMultiplier * globalComplexityFactor);
-    if (f2 < MinimumBumps) f2 = MinimumBumps;
-    float chaos2Amp = uniforms.lengthWaveAmp * Chaos2AmpMultiplier;
-    float chaos2 = cos(theta * f2 - cyclicZ * Chaos2ZPhase - t2) * chaos2Amp;
+    float layer1Amplitude = uniforms.lengthWaveAmp * Chaos1AmpMultiplier;
+    float turbulenceLayer1 = sin(polarAngle * layer1Frequency + seamlessZ * Chaos1ZPhase + layer1Time) * layer1Amplitude;
     
-    // --- Turbulence Layer 3 ---
-    float t3 = (uniforms.time * Chaos3TimeScale * globalSpeedFactor);
-    float f3 = round(uniforms.radialBumps * Chaos3FreqMultiplier * globalComplexityFactor);
-    if (f3 < MinimumBumps) f3 = MinimumBumps;
-    float chaos3Amp = uniforms.lengthWaveAmp * Chaos3AmpMultiplier;
+    // --- Turbulence Layer 2 (Mid Frequency, Medium Wave) ---
+    float layer2Time = (uniforms.time * Chaos2TimeScale * globalSpeed);
+    float layer2Frequency = round(uniforms.radialBumps * Chaos2FreqMultiplier * globalComplexity);
+    if (layer2Frequency < MinimumBumps) layer2Frequency = MinimumBumps;
     
-    float chaos3 = sin(theta * f3 + cyclicZ * Chaos3ZPhaseA + t3) *
-                   cos(theta * Chaos3ThetaScaleB + cyclicZ * Chaos3ZPhaseB - t2) *
-                   sin(theta * Chaos3ThetaScaleC - t3) * chaos3Amp;
+    float layer2Amplitude = uniforms.lengthWaveAmp * Chaos2AmpMultiplier;
+    float turbulenceLayer2 = cos(polarAngle * layer2Frequency - seamlessZ * Chaos2ZPhase - layer2Time) * layer2Amplitude;
+    
+    // --- Turbulence Layer 3 (High Frequency, Micro Detail) ---
+    float layer3Time = (uniforms.time * Chaos3TimeScale * globalSpeed);
+    float layer3Frequency = round(uniforms.radialBumps * Chaos3FreqMultiplier * globalComplexity);
+    if (layer3Frequency < MinimumBumps) layer3Frequency = MinimumBumps;
+    
+    float layer3Amplitude = uniforms.lengthWaveAmp * Chaos3AmpMultiplier;
+    
+    float turbulenceLayer3 = sin(polarAngle * layer3Frequency + seamlessZ * Chaos3ZPhaseA + layer3Time) *
+                             cos(polarAngle * Chaos3ThetaScaleB + seamlessZ * Chaos3ZPhaseB - layer2Time) *
+                             sin(polarAngle * Chaos3ThetaScaleC - layer3Time) * layer3Amplitude;
                     
-    float totalChaos = chaos1 + chaos2 + chaos3;
+    float totalTurbulence = turbulenceLayer1 + turbulenceLayer2 + turbulenceLayer3;
 
     // The Master Mix
-    float combinedWobble = mix(standardWobble, totalChaos, uniforms.chaosLayerMix);
+    float finalDisplacement = mix(structuredDisplacement, totalTurbulence, uniforms.chaosLayerMix);
                         
-    // 4. Apply the dynamic distortion
-    float newRadius = baseRadius + combinedWobble;
-    pos.x = newRadius * cos(theta);
-    pos.y = newRadius * sin(theta);
+    // 4. Apply the dynamic displacement to the geometry
+    float displacedRadius = initialRadius + finalDisplacement;
+    vertexPosition.x = displacedRadius * cos(polarAngle);
+    vertexPosition.y = displacedRadius * sin(polarAngle);
     
     // 5. GLOBAL SCALE
-    pos *= uniforms.globalScale;
+    vertexPosition *= uniforms.globalScale;
     
     // 6. Project to the screen
     // Note: 1.0 represents the standard W component for 3D point projection
-    out.position = uniforms.modelViewProjectionMatrix * float4(pos, 1.0);
-    out.localPosition = pos;
+    out.position = uniforms.modelViewProjectionMatrix * float4(vertexPosition, 1.0);
+    out.localPosition = vertexPosition;
     
     return out;
 }
@@ -156,14 +162,14 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
                              constant float &layerType   [[buffer(2)]]) {
     
     // Soft Pastel Gradients
-    float mixFactor = (in.localPosition.x + ColorMixSpatialShift) * ColorMixSpatialScale;
-    float3 baseColor = mix(uniforms.colorPrimary, uniforms.colorSecondary, mixFactor);
+    float gradientBlendFactor = (in.localPosition.x + ColorMixSpatialShift) * ColorMixSpatialScale;
+    float3 blendedBaseColor = mix(uniforms.colorPrimary, uniforms.colorSecondary, gradientBlendFactor);
 
     if (layerType == LayerTypeSilk) {
         // --- SILK LAYER SETTINGS ---
-        return float4(baseColor, SilkAlpha);
+        return float4(blendedBaseColor, SilkAlpha);
     } else {
         // --- RING LINES LAYER SETTINGS ---
-        return float4(baseColor, WireAlpha);
+        return float4(blendedBaseColor, WireAlpha);
     }
 }
