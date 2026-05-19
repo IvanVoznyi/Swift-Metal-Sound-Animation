@@ -3,17 +3,18 @@ import Combine
 
 public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegate {
     
-    // MARK: - Published UI State
+    // MARK: - Published Visual Data
     @Published public var bassEnergy: Float = 0.0
     @Published public var midEnergy: Float = 0.0
     @Published public var trebleEnergy: Float = 0.0
     
-    // NEW: Expose the raw frequency data so SwiftUI can draw spectrum equalizers!
-    @Published public var spectrumData: [Float] = []
+    // Pro-Level Data Outputs
+    @Published public var spectrumData: [Float] = [] // Raw 128-bin FFT output
+    @Published public var eqBands: [Float] = []      // 16-Band averaged Equalizer
     
     @Published public var currentFileName: String = "No Uploaded Track"
     
-    // Single Source of Truth for playback state
+    // MARK: - State Management (Single Source of Truth)
     @Published public var activeMode: Mode = .idle
     
     public enum Mode {
@@ -22,13 +23,13 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
         case microphone
     }
     
-    // MARK: - Computed Properties (Maintains backward compatibility for your existing UI)
+    // Computed Properties for Backward Compatibility
     public var isPlayingFile: Bool { activeMode == .filePlayback }
     public var isMicrophoneActive: Bool { activeMode == .microphone }
     
     // MARK: - Private Properties
     private let analyzer = AudioAnalyzer()
-    private var targetMode: Mode = .idle // Used to track intent during async loading
+    private var targetMode: Mode = .idle
     
     // MARK: - Init
     public init() {
@@ -38,7 +39,6 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
     // MARK: - File Playback Intents
     public func loadAudioFile(url: URL) {
         stopAllAudio()
-        
         do {
             try analyzer.loadAudioFile(url: url)
             targetMode = .filePlayback
@@ -50,11 +50,7 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
     }
     
     public func playAudioFile() {
-        guard currentFileName != "No Uploaded Track" else {
-            print("No audio file loaded")
-            return
-        }
-        
+        guard currentFileName != "No Uploaded Track" else { return }
         if activeMode == .microphone { stopMicrophone() }
         
         targetMode = .filePlayback
@@ -74,7 +70,6 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
     // MARK: - Microphone Intents
     public func startMicrophone() {
         if activeMode == .filePlayback { stopAudioFile() }
-        
         targetMode = .microphone
         analyzer.startMicrophone()
     }
@@ -95,7 +90,6 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
             break
         }
         targetMode = .idle
-        // Delegate handles setting activeMode to .idle
     }
     
     public func switchToFilePlayback(url: URL) {
@@ -108,19 +102,18 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
     }
     
     // MARK: - AudioAnalyzerDelegate
-    public func audioAnalyzer(_ analyzer: AudioAnalyzer, didUpdate bands: AudioBandData, frequencyData: [Float]) {
-        // UI Updates must happen on the main thread
+    public func audioAnalyzer(_ analyzer: AudioAnalyzer, didUpdate bands: AudioBandData, spectrum: [Float], eqBands: [Float]) {
         DispatchQueue.main.async {
             self.bassEnergy = bands.bass
             self.midEnergy = bands.mids
             self.trebleEnergy = bands.treble
-            self.spectrumData = frequencyData // Exported for visualizers
+            self.spectrumData = spectrum
+            self.eqBands = eqBands
         }
     }
     
     public func audioAnalyzer(_ analyzer: AudioAnalyzer, didChangePlaybackState isPlaying: Bool) {
         DispatchQueue.main.async {
-            // Only update active state if the engine confirms it is playing
             if isPlaying {
                 self.activeMode = self.targetMode
             } else {
@@ -129,6 +122,7 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
                 self.midEnergy = 0.0
                 self.trebleEnergy = 0.0
                 self.spectrumData = []
+                self.eqBands = []
             }
         }
     }

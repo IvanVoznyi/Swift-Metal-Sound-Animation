@@ -17,7 +17,7 @@ public final class AudioAnalyzer {
         public var trebleSmoothing: Float = 0.22
         public var decayRate: Float = 0.10
         
-        // NEW: Pro Audio dB Thresholds
+        // Pro Audio dB Thresholds
         public var minDB: Float = -80.0
         public var maxDB: Float = 0.0
         
@@ -31,9 +31,10 @@ public final class AudioAnalyzer {
     public private(set) var currentTrackName = "No Track"
     public private(set) var currentBands = AudioBandData.zero
     public private(set) var frequencyData: [Float]
+    public private(set) var eqBands: [Float] // 16-Band Graphic EQ
     
     // MARK: - Private Properties
-    private var engine = AVAudioEngine() // Safely initialized, no forced unwrapping
+    private var engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private let analysisMixer = AVAudioMixerNode()
     
@@ -44,7 +45,7 @@ public final class AudioAnalyzer {
     private var tapBuffer: [Float]
     private let tapLock = NSLock()
     
-    // Pre-allocated buffers for vDSP to prevent real-time thread allocations
+    // Pre-allocated buffers for vDSP (Zero Memory Churn)
     private var realOut: [Float]
     private var imagOut: [Float]
     private var imagIn: [Float]
@@ -72,6 +73,7 @@ public final class AudioAnalyzer {
         let halfSize = fftSize / 2
         
         self.frequencyData = [Float](repeating: 0, count: halfSize)
+        self.eqBands = [Float](repeating: 0, count: 16)
         self.fftMagnitudes = [Float](repeating: 0, count: halfSize)
         self.tapBuffer = [Float](repeating: 0, count: fftSize)
         self.hannWindow = [Float](repeating: 0, count: fftSize)
@@ -99,17 +101,14 @@ public final class AudioAnalyzer {
         if let s = fftSetup { vDSP_DFT_DestroySetup(s) }
     }
     
-    // MARK: - Engine Management (Consolidated)
+    // MARK: - Engine Management
     private func setupEngine() {
         if engine.isRunning { engine.stop() }
         
-        // Remove taps safely
         engine.mainMixerNode.removeTap(onBus: 0)
         engine.inputNode.removeTap(onBus: 0)
         
-        // Discard old engine to ensure clean state and reset
         engine = AVAudioEngine()
-        
         engine.attach(playerNode)
         engine.attach(analysisMixer)
         
@@ -132,20 +131,17 @@ public final class AudioAnalyzer {
     
     // MARK: - File Playback
     public func loadAudioFile(url: URL) throws {
-        setupEngine() // Replaces redundant fullEngineReset()
-        
+        setupEngine()
         audioFile = try AVAudioFile(forReading: url)
         guard let file = audioFile else { return }
         
         currentTrackName = url.deletingPathExtension().lastPathComponent
         playerNode.scheduleFile(file, at: nil)
-        
         delegate?.audioAnalyzer(self, didLoadTrack: currentTrackName)
     }
     
     public func play() {
         guard !isPlaying else { return }
-        
         if currentMode == .microphone { setupEngine() }
         
         do {
@@ -170,7 +166,6 @@ public final class AudioAnalyzer {
             
             isPlaying = true
             currentMode = .filePlayback
-            
             startDisplayLinkIfNeeded()
             delegate?.audioAnalyzer(self, didChangePlaybackState: true)
         } catch {
@@ -192,13 +187,13 @@ public final class AudioAnalyzer {
         delegate?.audioAnalyzer(self, didChangePlaybackState: false)
     }
     
+    // MARK: - Microphone Methods
     private func configureAndStartEngine() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
         try session.setActive(true)
         
         if engine.isRunning { engine.stop() }
-        
         engine.inputNode.removeTap(onBus: 0)
         engine.mainMixerNode.removeTap(onBus: 0)
         engine.prepare()
@@ -215,32 +210,27 @@ public final class AudioAnalyzer {
         }
         
         try engine.start()
-        
         isPlaying = true
         currentMode = .microphone
         startDisplayLinkIfNeeded()
         delegate?.audioAnalyzer(self, didChangePlaybackState: true)
     }
     
-    // MARK: - Microphone Methods
     public func startMicrophone() {
         setupEngine()
-        
         do {
             try configureAndStartEngine()
         } catch {
             print("Mic setup failed, attempting fallback recovery: \(error)")
             setupEngine()
-            try? configureAndStartEngine() // Cleanly re-attempts without nested duplication
+            try? configureAndStartEngine()
         }
     }
     
     public func stopMicrophone() {
         guard currentMode == .microphone else { return }
-        
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        
         isPlaying = false
         currentMode = .idle
         delegate?.audioAnalyzer(self, didChangePlaybackState: false)
@@ -252,10 +242,7 @@ public final class AudioAnalyzer {
         let incoming = min(Int(buffer.frameLength), fftSize)
         
         tapLock.lock()
-        // Fast C-level memory copy instead of iterating via for-loop (Zero allocations on Audio Thread)
         memcpy(&tapBuffer, channelData, incoming * MemoryLayout<Float>.size)
-        
-        // Zero out the remaining buffer if incoming is smaller than fftSize
         if incoming < fftSize {
             let remainder = fftSize - incoming
             tapBuffer.withUnsafeMutableBufferPointer { ptr in
@@ -263,11 +250,8 @@ public final class AudioAnalyzer {
             }
         }
         tapLock.unlock()
-        
         performFFT()
     }
-    
-
     
     private func performFFT() {
         guard let setup = fftSetup else { return }
@@ -279,13 +263,12 @@ public final class AudioAnalyzer {
         // Apply Hann Window
         vDSP_vmul(windowed, 1, hannWindow, 1, &windowed, 1, vDSP_Length(fftSize))
         
-        // Execute FFT
+        // Execute FFT using pre-allocated imagIn
         vDSP_DFT_Execute(setup, windowed, imagIn, &realOut, &imagOut)
         
         let halfSize = fftSize / 2
         var magnitudes = [Float](repeating: 0, count: halfSize)
         
-        // Complex absolute value (Hardware accelerated Pythagoras)
         realOut.withUnsafeMutableBufferPointer { realPtr in
             imagOut.withUnsafeMutableBufferPointer { imagPtr in
                 var complex = DSPSplitComplex(
@@ -296,8 +279,6 @@ public final class AudioAnalyzer {
             }
         }
         
-        // PRO FIX: Normalize the FFT output based on the window size.
-        // This gives us absolute amplitude values, rather than constantly shifting relative ones.
         var normalizationFactor = 2.0 / Float(fftSize)
         vDSP_vsmul(magnitudes, 1, &normalizationFactor, &magnitudes, 1, vDSP_Length(halfSize))
         
@@ -311,7 +292,6 @@ public final class AudioAnalyzer {
     }
     
     private func startDisplayLink() {
-        // Fix CADisplayLink Memory Leak via Proxy
         let proxy = DisplayLinkProxy(target: self)
         displayLink = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
         displayLink?.add(to: .main, forMode: .common)
@@ -332,25 +312,21 @@ public final class AudioAnalyzer {
         let count = fftMagnitudes.count
         var reference: Float = 1.0
         
-        // 1. Convert Amplitude to Decibels (Overwrites pre-allocated decibels array)
+        // 1. Convert to dB (Overwrites pre-allocated decibels array)
         vDSP_vdbcon(fftMagnitudes, 1, &reference, &decibels, 1, vDSP_Length(count), 1)
         
-        // 2. Map Decibels (-80 -> 0) to UI Scale (0.0 -> 1.0)
+        // 2. Map Decibels to UI Scale (0.0 -> 1.0)
         var offset = abs(cfg.minDB)
-        
-        // Adds offset to decibels, saves into normalizedData array
         vDSP_vsadd(decibels, 1, &offset, &normalizedData, 1, vDSP_Length(count))
         
-        // Divide by the total dB range to scale it down to 1.0
         var scaleMultiplier = 1.0 / (cfg.maxDB - cfg.minDB)
         vDSP_vsmul(normalizedData, 1, &scaleMultiplier, &normalizedData, 1, vDSP_Length(count))
         
-        // Clamp any stray values strictly between 0.0 and 1.0
         var low: Float = 0.0
         var high: Float = 1.0
         vDSP_vclip(normalizedData, 1, &low, &high, &normalizedData, 1, vDSP_Length(count))
         
-        // 3. Extract Band Averages using Vector Mean (vDSP_meanv)
+        // 3. Extract Band Averages
         var rawBass: Float = 0
         var rawMids: Float = 0
         var rawTreble: Float = 0
@@ -360,9 +336,17 @@ public final class AudioAnalyzer {
             vDSP_meanv(base + cfg.bassRange.lowerBound, 1, &rawBass, vDSP_Length(cfg.bassRange.count))
             vDSP_meanv(base + cfg.midsRange.lowerBound, 1, &rawMids, vDSP_Length(cfg.midsRange.count))
             vDSP_meanv(base + cfg.trebleRange.lowerBound, 1, &rawTreble, vDSP_Length(cfg.trebleRange.count))
+            
+            // 16-Band Graphic EQ Generation
+            let binsPerBand = count / 16
+            for i in 0..<16 {
+                var bandAverage: Float = 0
+                vDSP_meanv(base + (i * binsPerBand), 1, &bandAverage, vDSP_Length(binsPerBand))
+                eqBands[i] = bandAverage
+            }
         }
         
-        // 4. Infinite Impulse Response (IIR) Smoothing
+        // 4. Smooth Broad Bands
         smoothedBass += (rawBass - smoothedBass) * cfg.bassSmoothing
         smoothedMids += (rawMids - smoothedMids) * cfg.midsSmoothing
         smoothedTreble += (rawTreble - smoothedTreble) * cfg.trebleSmoothing
@@ -371,29 +355,22 @@ public final class AudioAnalyzer {
         frequencyData = normalizedData
     }
     
-    // Internal proxy method called by DisplayLinkProxy
     fileprivate func tick() {
         analyzeFrequencies()
-        delegate?.audioAnalyzer(self, didUpdate: currentBands, frequencyData: frequencyData)
+        delegate?.audioAnalyzer(self, didUpdate: currentBands, spectrum: frequencyData, eqBands: eqBands)
     }
 }
 
-// MARK: - Display Link Proxy (Fixes Retain Cycle)
+// MARK: - Display Link Proxy
 private class DisplayLinkProxy {
     weak var target: AudioAnalyzer?
-    
-    init(target: AudioAnalyzer) {
-        self.target = target
-    }
-    
-    @objc func tick() {
-        target?.tick()
-    }
+    init(target: AudioAnalyzer) { self.target = target }
+    @objc func tick() { target?.tick() }
 }
 
 // MARK: - Delegate Protocol
 public protocol AudioAnalyzerDelegate: AnyObject {
-    func audioAnalyzer(_ analyzer: AudioAnalyzer, didUpdate bands: AudioBandData, frequencyData: [Float])
+    func audioAnalyzer(_ analyzer: AudioAnalyzer, didUpdate bands: AudioBandData, spectrum: [Float], eqBands: [Float])
     func audioAnalyzer(_ analyzer: AudioAnalyzer, didChangePlaybackState isPlaying: Bool)
     func audioAnalyzer(_ analyzer: AudioAnalyzer, didLoadTrack name: String)
 }
