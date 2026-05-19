@@ -19,8 +19,6 @@ struct ChaosEngineVisualizerView: View {
     @State private var chaosSpeed: Float = 1.0
     @State private var chaosLayerMix: Float = 0.36
     
-    @State private var dragOffset = CGSize.zero
-    @State private var lastDragOffset = CGSize.zero
     @State private var isHideControl: Bool = true
     
     var body: some View {
@@ -28,8 +26,6 @@ struct ChaosEngineVisualizerView: View {
             Color.black.ignoresSafeArea()
             
             MetalTubeView(
-                rotationX: Float(dragOffset.width) * 0.01,
-                rotationY: Float(dragOffset.height) * 0.01,
                 waveAmp: waveAmp,
                 waveFreq: waveFreq,
                 radialBumps: radialBumps,
@@ -43,18 +39,6 @@ struct ChaosEngineVisualizerView: View {
                 midEnergy: audioAnalyzer.midEnergy,
                 trebleEnergy: audioAnalyzer.trebleEnergy,
                 drumsEnergy: audioAnalyzer.drumEnergy
-            )
-            .gesture(
-                DragGesture()
-                    .onChanged { gesture in
-                        dragOffset = CGSize(
-                            width: lastDragOffset.width + gesture.translation.width,
-                            height: lastDragOffset.height + gesture.translation.height
-                        )
-                    }
-                    .onEnded { _ in
-                        lastDragOffset = dragOffset
-                    }
             )
             .ignoresSafeArea()
             

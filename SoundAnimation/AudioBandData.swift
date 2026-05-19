@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Accelerate
 import UIKit
 
@@ -35,12 +35,12 @@ public final class AudioAnalyzer {
     public private(set) var eqBands: [Float] // 16-Band Graphic EQ
     
     // MARK: - Private Properties
-    private var engine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
-    private let analysisMixer = AVAudioMixerNode()
+    nonisolated(unsafe) private var engine = AVAudioEngine()
+    nonisolated(unsafe) private var playerNode = AVAudioPlayerNode()
+    nonisolated(unsafe) private var analysisMixer = AVAudioMixerNode()
     
     private let fftSize: Int
-    private var fftSetup: OpaquePointer?
+    nonisolated(unsafe) private var fftSetup: OpaquePointer?
     private var fftMagnitudes: [Float]
     private var hannWindow: [Float]
     private var tapBuffer: [Float]
@@ -70,7 +70,7 @@ public final class AudioAnalyzer {
     private var smoothedMids: Float = 0
     private var smoothedTreble: Float = 0
     
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var audioFile: AVAudioFile?
     
     private let fftLock = NSLock()
@@ -123,7 +123,22 @@ public final class AudioAnalyzer {
     }
     
     deinit {
-        cleanup()
+        // 1. Safely capture the link and dispatch it to the main thread
+        // Because of @unchecked Sendable, the compiler allows this access.
+        if let link = displayLink {
+            DispatchQueue.main.async {
+                link.invalidate()
+            }
+        }
+        
+        // 2. Stop the audio engine directly
+        if engine.isRunning { engine.stop() }
+        engine.mainMixerNode.removeTap(onBus: 0)
+        engine.inputNode.removeTap(onBus: 0)
+        playerNode.stop()
+        playerNode.reset()
+        
+        // 3. Free the vDSP memory pointer
         if let s = fftSetup { vDSP_DFT_DestroySetup(s) }
     }
     
@@ -160,18 +175,6 @@ public final class AudioAnalyzer {
         let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
         engine.connect(playerNode, to: analysisMixer, format: stereoFormat)
         engine.connect(analysisMixer, to: engine.mainMixerNode, format: stereoFormat)
-    }
-    
-    private func cleanup() {
-        displayLink?.invalidate()
-        displayLink = nil
-        
-        if engine.isRunning { engine.stop() }
-        engine.mainMixerNode.removeTap(onBus: 0)
-        engine.inputNode.removeTap(onBus: 0)
-        
-        playerNode.stop()
-        playerNode.reset()
     }
     
     // MARK: - File Playback
