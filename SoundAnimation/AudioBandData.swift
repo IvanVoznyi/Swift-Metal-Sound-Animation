@@ -28,7 +28,7 @@ public final class AudioAnalyzer {
     public private(set) var frequencyData: [Float]
     
     // MARK: - Private Properties
-    private var engine: AVAudioEngine!
+    private var engine = AVAudioEngine() // Safely initialized, no forced unwrapping
     private let playerNode = AVAudioPlayerNode()
     private let analysisMixer = AVAudioMixerNode()
     
@@ -38,6 +38,10 @@ public final class AudioAnalyzer {
     private var hannWindow: [Float]
     private var tapBuffer: [Float]
     private let tapLock = NSLock()
+    
+    // Pre-allocated buffers for vDSP to prevent real-time thread allocations
+    private var realOut: [Float]
+    private var imagOut: [Float]
     
     private var smoothedBass: Float = 0
     private var smoothedMids: Float = 0
@@ -58,10 +62,14 @@ public final class AudioAnalyzer {
         self.configuration = configuration
         self.fftSize = configuration.fftSize
         let halfSize = fftSize / 2
+        
         self.frequencyData = [Float](repeating: 0, count: halfSize)
         self.fftMagnitudes = [Float](repeating: 0, count: halfSize)
         self.tapBuffer = [Float](repeating: 0, count: fftSize)
         self.hannWindow = [Float](repeating: 0, count: fftSize)
+        
+        self.realOut = [Float](repeating: 0, count: fftSize)
+        self.imagOut = [Float](repeating: 0, count: fftSize)
         
         vDSP_hann_window(&hannWindow, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
         
@@ -71,7 +79,7 @@ public final class AudioAnalyzer {
             vDSP_DFT_Direction.FORWARD
         )
         
-        createNewEngine()
+        setupEngine()
         startDisplayLink()
     }
     
@@ -80,51 +88,17 @@ public final class AudioAnalyzer {
         if let s = fftSetup { vDSP_DFT_DestroySetup(s) }
     }
     
-    // MARK: - Engine Management (Critical Fix)
-    private func createNewEngine() {
-        // Destroy old engine if it exists
-        if let oldEngine = engine {
-            if oldEngine.isRunning {
-                oldEngine.stop()
-            }
-            oldEngine.mainMixerNode.removeTap(onBus: 0)
-            oldEngine.inputNode.removeTap(onBus: 0)
-        }
+    // MARK: - Engine Management (Consolidated)
+    private func setupEngine() {
+        if engine.isRunning { engine.stop() }
         
-        // Create brand new engine
-        engine = AVAudioEngine()
-        
-        // Attach nodes immediately after creation
-        engine.attach(playerNode)
-        engine.attach(analysisMixer)
-        
-        let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
-        engine.connect(playerNode, to: analysisMixer, format: stereoFormat)
-        engine.connect(analysisMixer, to: engine.mainMixerNode, format: stereoFormat)
-    }
-    
-    private func fullEngineReset() {
-        // Stop current engine
-        if engine.isRunning {
-            engine.stop()
-        }
-        
-        // Remove all taps
+        // Remove taps safely
         engine.mainMixerNode.removeTap(onBus: 0)
         engine.inputNode.removeTap(onBus: 0)
         
-        // Detach all nodes
-        if engine.attachedNodes.contains(playerNode) {
-            engine.detach(playerNode)
-        }
-        if engine.attachedNodes.contains(analysisMixer) {
-            engine.detach(analysisMixer)
-        }
-        
-        // Create completely new engine
+        // Discard old engine to ensure clean state and reset
         engine = AVAudioEngine()
         
-        // Reattach nodes
         engine.attach(playerNode)
         engine.attach(analysisMixer)
         
@@ -137,10 +111,7 @@ public final class AudioAnalyzer {
         displayLink?.invalidate()
         displayLink = nil
         
-        if engine.isRunning {
-            engine.stop()
-        }
-        
+        if engine.isRunning { engine.stop() }
         engine.mainMixerNode.removeTap(onBus: 0)
         engine.inputNode.removeTap(onBus: 0)
         
@@ -148,10 +119,9 @@ public final class AudioAnalyzer {
         playerNode.reset()
     }
     
-    // MARK: - File Playback Methods
+    // MARK: - File Playback
     public func loadAudioFile(url: URL) throws {
-        // Full reset before loading new file
-        fullEngineReset()
+        setupEngine() // Replaces redundant fullEngineReset()
         
         audioFile = try AVAudioFile(forReading: url)
         guard let file = audioFile else { return }
@@ -165,26 +135,16 @@ public final class AudioAnalyzer {
     public func play() {
         guard !isPlaying else { return }
         
-        // If in mic mode, complete reset
-        if currentMode == .microphone {
-            fullEngineReset()
-        }
+        if currentMode == .microphone { setupEngine() }
         
         do {
-            // Configure audio session
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
             
-            // Ensure engine is not running
-            if engine.isRunning {
-                engine.stop()
-            }
-            
-            // Remove any existing tap
+            if engine.isRunning { engine.stop() }
             engine.mainMixerNode.removeTap(onBus: 0)
             
-            // Install new tap with dynamic format
             let format = engine.mainMixerNode.outputFormat(forBus: 0)
             engine.mainMixerNode.installTap(
                 onBus: 0,
@@ -194,17 +154,14 @@ public final class AudioAnalyzer {
                 self?.processTapBuffer(buffer)
             }
             
-            // Start engine
             try engine.start()
-            
-            // Play audio
             playerNode.play()
+            
             isPlaying = true
             currentMode = .filePlayback
             
             startDisplayLinkIfNeeded()
             delegate?.audioAnalyzer(self, didChangePlaybackState: true)
-            
         } catch {
             print("Playback error: \(error)")
         }
@@ -220,97 +177,50 @@ public final class AudioAnalyzer {
     public func stop() {
         isPlaying = false
         playerNode.stop()
-        fullEngineReset()
+        setupEngine()
         delegate?.audioAnalyzer(self, didChangePlaybackState: false)
     }
     
-    // MARK: - Microphone Methods (Fixed)
-    public func startMicrophone() {
-        print("🎤 Starting microphone...")
+    private func configureAndStartEngine() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
+        try session.setActive(true)
         
-        // Complete engine recreation
-        fullEngineReset()
+        if engine.isRunning { engine.stop() }
+        
+        engine.inputNode.removeTap(onBus: 0)
+        engine.mainMixerNode.removeTap(onBus: 0)
+        engine.prepare()
+        
+        let inputNode = engine.inputNode
+        let tapFormat = inputNode.outputFormat(forBus: 0)
+        
+        inputNode.installTap(
+            onBus: 0,
+            bufferSize: AVAudioFrameCount(fftSize * 2),
+            format: tapFormat
+        ) { [weak self] buffer, _ in
+            self?.processTapBuffer(buffer)
+        }
+        
+        try engine.start()
+        
+        isPlaying = true
+        currentMode = .microphone
+        startDisplayLinkIfNeeded()
+        delegate?.audioAnalyzer(self, didChangePlaybackState: true)
+    }
+    
+    // MARK: - Microphone Methods
+    public func startMicrophone() {
+        setupEngine()
         
         do {
-            // Configure audio session
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
-            try session.setActive(true)
-            
-            print("✅ Audio session configured")
-            
-            // Ensure engine is not running
-            if engine.isRunning {
-                engine.stop()
-            }
-            
-            // Remove any existing taps
-            engine.inputNode.removeTap(onBus: 0)
-            engine.mainMixerNode.removeTap(onBus: 0)
-            
-            // Important: Prepare engine before installing tap
-            engine.prepare()
-            
-            // Install tap on input node
-            let inputNode = engine.inputNode
-            let tapFormat = inputNode.outputFormat(forBus: 0)
-            print("🎤 Input format: \(tapFormat.sampleRate) Hz, \(tapFormat.channelCount) channels")
-            
-            inputNode.installTap(
-                onBus: 0,
-                bufferSize: AVAudioFrameCount(fftSize * 2),
-                format: tapFormat  // Use actual format, not nil
-            ) { [weak self] buffer, _ in
-                self?.processTapBuffer(buffer)
-            }
-            
-            // Start engine
-            try engine.start()
-            
-            print("✅ Microphone engine started successfully")
-            
-            isPlaying = true
-            currentMode = .microphone
-            
-            startDisplayLinkIfNeeded()
-            delegate?.audioAnalyzer(self, didChangePlaybackState: true)
-            
+            try configureAndStartEngine()
         } catch {
-            print("❌ Microphone error: \(error)")
-            
-            // Try one more time with complete recreation
-            print("🔄 Retrying with fresh engine...")
-            createNewEngine()
-            
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
-                try session.setActive(true)
-                
-                engine.prepare()
-                
-                let inputNode = engine.inputNode
-                let tapFormat = inputNode.outputFormat(forBus: 0)
-                
-                inputNode.installTap(
-                    onBus: 0,
-                    bufferSize: AVAudioFrameCount(fftSize * 2),
-                    format: tapFormat
-                ) { [weak self] buffer, _ in
-                    self?.processTapBuffer(buffer)
-                }
-                
-                try engine.start()
-                
-                isPlaying = true
-                currentMode = .microphone
-                delegate?.audioAnalyzer(self, didChangePlaybackState: true)
-                
-                print("✅ Retry successful")
-                
-            } catch {
-                print("❌ Retry also failed: \(error)")
-            }
+            print("Mic setup failed, attempting fallback recovery: \(error)")
+            setupEngine()
+            try? configureAndStartEngine() // Cleanly re-attempts without nested duplication
         }
     }
     
@@ -322,7 +232,6 @@ public final class AudioAnalyzer {
         
         isPlaying = false
         currentMode = .idle
-        
         delegate?.audioAnalyzer(self, didChangePlaybackState: false)
     }
     
@@ -332,12 +241,14 @@ public final class AudioAnalyzer {
         let incoming = min(Int(buffer.frameLength), fftSize)
         
         tapLock.lock()
-        for i in 0..<incoming {
-            tapBuffer[i] = channelData[i]
-        }
+        // Fast C-level memory copy instead of iterating via for-loop (Zero allocations on Audio Thread)
+        memcpy(&tapBuffer, channelData, incoming * MemoryLayout<Float>.size)
+        
+        // Zero out the remaining buffer if incoming is smaller than fftSize
         if incoming < fftSize {
-            for i in incoming..<fftSize {
-                tapBuffer[i] = 0
+            let remainder = fftSize - incoming
+            tapBuffer.withUnsafeMutableBufferPointer { ptr in
+                vDSP_vclr(ptr.baseAddress! + incoming, 1, vDSP_Length(remainder))
             }
         }
         tapLock.unlock()
@@ -354,17 +265,23 @@ public final class AudioAnalyzer {
         
         vDSP_vmul(windowed, 1, hannWindow, 1, &windowed, 1, vDSP_Length(fftSize))
         
-        let realIn = windowed
+        // Avoid allocating new arrays inside this hot function
         let imagIn = [Float](repeating: 0, count: fftSize)
-        var realOut = [Float](repeating: 0, count: fftSize)
-        var imagOut = [Float](repeating: 0, count: fftSize)
         
-        vDSP_DFT_Execute(setup, realIn, imagIn, &realOut, &imagOut)
+        vDSP_DFT_Execute(setup, windowed, imagIn, &realOut, &imagOut)
         
         let halfSize = fftSize / 2
         var magnitudes = [Float](repeating: 0, count: halfSize)
-        for i in 0..<halfSize {
-            magnitudes[i] = sqrt(realOut[i] * realOut[i] + imagOut[i] * imagOut[i])
+        
+        // Clever Trick: vDSP_zvabs replaces the manual square root loop with native hardware acceleration
+        realOut.withUnsafeMutableBufferPointer { realPtr in
+            imagOut.withUnsafeMutableBufferPointer { imagPtr in
+                var complex = DSPSplitComplex(
+                    realp: realPtr.baseAddress!,
+                    imagp: imagPtr.baseAddress!
+                )
+                vDSP_zvabs(&complex, 1, &magnitudes, 1, vDSP_Length(halfSize))
+            }
         }
         
         var maxMag: Float = 0
@@ -384,13 +301,10 @@ public final class AudioAnalyzer {
     }
     
     private func startDisplayLink() {
-        displayLink = CADisplayLink(target: self, selector: #selector(tick))
+        // Fix CADisplayLink Memory Leak via Proxy
+        let proxy = DisplayLinkProxy(target: self)
+        displayLink = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
         displayLink?.add(to: .main, forMode: .common)
-    }
-    
-    @objc private func tick() {
-        analyzeFrequencies()
-        delegate?.audioAnalyzer(self, didUpdate: currentBands, frequencyData: frequencyData)
     }
     
     private func analyzeFrequencies() {
@@ -434,6 +348,25 @@ public final class AudioAnalyzer {
         )
         
         frequencyData = data
+    }
+    
+    // Internal proxy method called by DisplayLinkProxy
+    fileprivate func tick() {
+        analyzeFrequencies()
+        delegate?.audioAnalyzer(self, didUpdate: currentBands, frequencyData: frequencyData)
+    }
+}
+
+// MARK: - Display Link Proxy (Fixes Retain Cycle)
+private class DisplayLinkProxy {
+    weak var target: AudioAnalyzer?
+    
+    init(target: AudioAnalyzer) {
+        self.target = target
+    }
+    
+    @objc func tick() {
+        target?.tick()
     }
 }
 

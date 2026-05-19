@@ -21,7 +21,7 @@ struct ChaosEngineVisualizerView: View {
     
     @State private var dragOffset = CGSize.zero
     @State private var lastDragOffset = CGSize.zero
-    @State private var isHideControl: Bool = false
+    @State private var isHideControl: Bool = true
     
     var body: some View {
         ZStack {
@@ -151,12 +151,10 @@ struct ChaosEngineVisualizerView: View {
                                     Toggle("", isOn: $isMicActive)
                                         .labelsHidden()
                                         .toggleStyle(SwitchToggleStyle(tint: .blue))
-                                        .onChange(of: isMicActive) { active in
+                                        .onChange(of: isMicActive) { _, active in
                                             if active {
-                                                // Switch to microphone mode
                                                 audioAnalyzer.switchToMicrophone()
                                             } else {
-                                                // Stop microphone
                                                 audioAnalyzer.stopMicrophone()
                                             }
                                         }
