@@ -13,33 +13,7 @@ public struct AudioBandData {
     
     public static let zero = AudioBandData(bass: 0, mids: 0, treble: 0)
 }
-// MARK: - BaseShaderParams
-// Holds the UI slider "base" values that audio reactivity offsets from
-public struct BaseShaderParams {
-    public var waveAmp: Float
-    public var waveFreq: Float
-    public var radialBumps: Float
-    public var chaosMix: Float
-    public var chaosComplexity: Float
-    public var chaosSpeed: Float
-    public var tubeLength: Float
-    public var globalScale: Float
-    
-    public static let `default` = BaseShaderParams(
-        waveAmp: 0.115, waveFreq: 6.83, radialBumps: 4,
-        chaosMix: 0.36, chaosComplexity: 1.32, chaosSpeed: 1.0,
-        tubeLength: 0.5, globalScale: 1.85
-    )
-}
-// MARK: - DynamicShaderParams
-// Audio-reactive offsets applied each frame — feed these to your Metal/SceneKit uniforms
-public struct DynamicShaderParams {
-    public var waveAmp: Float
-    public var globalScale: Float
-    public var chaosMix: Float
-    public var chaosComplexity: Float
-    public var chaosSpeed: Float
-}
+
 // MARK: - AudioAnalyzerDelegate
 public protocol AudioAnalyzerDelegate: AnyObject {
     /// Called once per display-refresh cycle with smoothed band values + raw FFT magnitudes [0–255]
@@ -386,7 +360,6 @@ public final class AudioAnalyzer {
     // ─────────────────────────────────────────────
     // MARK: File Loading
     // ─────────────────────────────────────────────
-    
     /// Load an audio file from disk/bundle and schedule it for playback.
     public func loadAudioFile(url: URL) throws {
         isSynthMode = false
@@ -403,15 +376,6 @@ public final class AudioAnalyzer {
         if isPlaying { playerNode.play() }
         
         delegate?.audioAnalyzer(self, didLoadTrack: currentTrackName)
-    }
-    
-    /// Switch to uploaded-file mode (user must call loadAudioFile after)
-    public func switchToFileMode() {
-        guard isSynthMode else { return }
-        isSynthMode = false
-        currentTrackName = "No Uploaded Track"
-        isPlaying = false
-        delegate?.audioAnalyzer(self, didChangePlaybackState: false)
     }
 }
 
