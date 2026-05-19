@@ -1,12 +1,12 @@
 import SwiftUI
+import AVFAudio
 import UniformTypeIdentifiers
 
 struct ChaosEngineVisualizerView: View {
     @StateObject private var audioAnalyzer = RealTimeAudioAnalyzer()
     
-    @State private var isAudioActive = false // Drives the Mic Input toggle
+    @State private var isMicActive = false
     @State private var sensitivity: Float = 0.5
-    
     @State private var isFileImporterPresented = false
     
     // Configuration Bindings
@@ -27,7 +27,6 @@ struct ChaosEngineVisualizerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             
-            // Bridge our state parameters down to Metal views
             MetalTubeView(
                 rotationX: Float(dragOffset.width) * 0.01,
                 rotationY: Float(dragOffset.height) * 0.01,
@@ -101,7 +100,10 @@ struct ChaosEngineVisualizerView: View {
                                         if audioAnalyzer.isPlayingFile {
                                             audioAnalyzer.pauseAudioFile()
                                         } else {
-                                            isAudioActive = false // Turn off mic if we play file
+                                            // Switch to file mode and play
+                                            if isMicActive {
+                                                isMicActive = false
+                                            }
                                             audioAnalyzer.playAudioFile()
                                         }
                                     }) {
@@ -123,9 +125,12 @@ struct ChaosEngineVisualizerView: View {
                                 switch result {
                                 case .success(let url):
                                     if url.startAccessingSecurityScopedResource() {
-                                        audioAnalyzer.loadAudioFile(url: url)
-                                        isAudioActive = false
-                                        audioAnalyzer.playAudioFile()
+                                        // Switch to file mode
+                                        if isMicActive {
+                                            isMicActive = false
+                                        }
+                                        audioAnalyzer.switchToFilePlayback(url: url)
+                                        url.stopAccessingSecurityScopedResource()
                                     }
                                 case .failure(let error):
                                     print("File selection failed: \(error.localizedDescription)")
@@ -143,16 +148,16 @@ struct ChaosEngineVisualizerView: View {
                                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                                         .foregroundColor(.cyan)
                                     Spacer()
-                                    Toggle("", isOn: $isAudioActive)
+                                    Toggle("", isOn: $isMicActive)
                                         .labelsHidden()
                                         .toggleStyle(SwitchToggleStyle(tint: .blue))
-                                        .onChange(of: isAudioActive) { active in
-                                            Task {
-                                                if active {
-                                                    await audioAnalyzer.startMonitoring()
-                                                } else {
-                                                    audioAnalyzer.stopMonitoring()
-                                                }
+                                        .onChange(of: isMicActive) { active in
+                                            if active {
+                                                // Switch to microphone mode
+                                                audioAnalyzer.switchToMicrophone()
+                                            } else {
+                                                // Stop microphone
+                                                audioAnalyzer.stopMicrophone()
                                             }
                                         }
                                 }
@@ -203,7 +208,7 @@ struct ChaosEngineVisualizerView: View {
                                 }
                             }
                         }
-                        }
+                    }
                     .padding(18)
                     .frame(width: 300, height: isHideControl ? 50 : 500)
                     .background(Color.black.opacity(0.75).blur(radius: 0.5))
@@ -217,6 +222,10 @@ struct ChaosEngineVisualizerView: View {
                 Spacer()
             }
             .allowsHitTesting(true)
+        }
+        .onDisappear {
+            // Clean up when view disappears
+            audioAnalyzer.stopAllAudio()
         }
     }
     
