@@ -155,8 +155,10 @@ struct ChaosEngineVisualizerView: View {
                                         .onChange(of: isMicActive) { _, active in
                                             if active {
                                                 audioAnalyzer.switchToMicrophone()
+                                                sensitivity = 1.1
                                             } else {
                                                 audioAnalyzer.stopMicrophone()
+                                                sensitivity = 0.1
                                             }
                                         }
                                 }
