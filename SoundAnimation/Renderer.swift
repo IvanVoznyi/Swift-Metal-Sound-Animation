@@ -27,6 +27,7 @@ struct MetalTubeView: MetalViewRepresentable {
     var bassEnergy: Float = 0.0
     var midEnergy: Float = 0.0
     var trebleEnergy: Float = 0.0
+    var drumsEnergy: Float = 0.0
     
     var colorPrimary: Color = Color(red: 0.7, green: 0.6, blue: 1.0)
     var colorSecondary: Color = Color(red: 1.0, green: 0.8, blue: 0.7)
@@ -88,6 +89,7 @@ struct MetalTubeView: MetalViewRepresentable {
             renderer.currentBass = bassEnergy
             renderer.currentMids = midEnergy
             renderer.currentTreble = trebleEnergy
+            renderer.currentDrums = drumsEnergy
         }
     }
 }
@@ -322,6 +324,7 @@ class Renderer: NSObject, MTKViewDelegate {
     var currentBass: Float = 0.0
     var currentMids: Float = 0.0
     var currentTreble: Float = 0.0
+    var currentDrums: Float = 0.0
     
     var colorPrimary: SIMD3<Float> = SIMD3<Float>(0.7, 0.6, 1.0)
     var colorSecondary: SIMD3<Float> = SIMD3<Float>(1.0, 0.8, 0.7)
@@ -400,11 +403,12 @@ class Renderer: NSObject, MTKViewDelegate {
         modelView.columns.3.z = 3.5
         
         let bassImpact = currentBass * audioSensitivity
+        let drumsImpact = currentDrums * audioSensitivity
         let midImpact = currentMids * audioSensitivity
         let trebleImpact = currentTreble * audioSensitivity
         
         let dynamicWaveAmp = waveAmp + (bassImpact * 0.22)
-        let dynamicGlobalScale = globalScale * (1.0 + (bassImpact * 0.18))
+        let dynamicGlobalScale = globalScale * (1.0 + (drumsImpact * 0.5))
         let dynamicChaosMix = min(max(chaosLayerMix + (midImpact * 0.3), 0.0), 1.0)
         let dynamicChaosComplexity = chaosComplexity + (trebleImpact * 1.5)
         let dynamicChaosSpeed = chaosSpeed + (trebleImpact * 2.2)

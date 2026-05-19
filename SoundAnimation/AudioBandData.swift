@@ -6,10 +6,11 @@ public final class AudioAnalyzer {
     
     // MARK: - Configuration
     public struct Configuration {
-        public var fftSize: Int = 256
-        public var bassRange: Range<Int> = 0..<8
-        public var midsRange: Range<Int> = 8..<40
-        public var trebleRange: Range<Int> = 40..<100
+        public var fftSize: Int = 2048
+        public var drumsRange: Range<Int>  = 2..<6   // ~43 Hz to 129 Hz (The actual Kick Drum)
+        public var bassRange: Range<Int>   = 6..<14  // ~129 Hz to 300 Hz
+        public var midsRange: Range<Int>   = 14..<93 // ~300 Hz to 2000 Hz
+        public var trebleRange: Range<Int> = 93..<400// ~2000 Hz to 8600 Hz
         
         // Smoothers
         public var bassSmoothing: Float = 0.25
@@ -52,6 +53,18 @@ public final class AudioAnalyzer {
     private var decibels: [Float]
     private var normalizedData: [Float]
     
+    // NEW: A-Weighting Curve
+    private var aWeightingCurve: [Float]
+    private let sampleRate: Float = 44100.0
+    
+    // NEW: Beat History Tracker (Spectral Flux)
+    private var drumHistory: [Float] = []
+    private let historyCapacity = 21 // Roughly 1 second of memory at 44.1kHz / 2048 frames
+    
+    private var isCurrentlyBeating = false
+    private var beatThreshold: Float = 0.0
+    
+    private var smoothedDrums: Float = 0
     private var smoothedBass: Float = 0
     private var smoothedMids: Float = 0
     private var smoothedTreble: Float = 0
@@ -84,6 +97,15 @@ public final class AudioAnalyzer {
         self.decibels = [Float](repeating: 0, count: halfSize)
         self.normalizedData = [Float](repeating: 0, count: halfSize)
         
+        // NEW: Initialize and pre-calculate the A-Weighting curve
+        self.aWeightingCurve = [Float](repeating: 0, count: halfSize)
+        
+        // Populate the A-Weighting curve based on the frequency of each bin
+        for i in 0..<halfSize {
+            let frequency = Float(i) * sampleRate / Float(fftSize)
+            aWeightingCurve[i] = AudioAnalyzer.calculateAWeighting(for: frequency)
+        }
+        
         vDSP_hann_window(&hannWindow, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
         
         fftSetup = vDSP_DFT_zop_CreateSetup(
@@ -99,6 +121,25 @@ public final class AudioAnalyzer {
     deinit {
         cleanup()
         if let s = fftSetup { vDSP_DFT_DestroySetup(s) }
+    }
+    
+    // MARK: - Acoustics Math
+    private static func calculateAWeighting(for frequency: Float) -> Float {
+        // Prevent log/div by zero for the DC offset (0 Hz)
+        guard frequency > 0 else { return -100.0 }
+        
+        let f2 = frequency * frequency
+        let sq20_6: Float = 424.36
+        let sq107_7: Float = 11599.29
+        let sq737_9: Float = 544496.41
+        let sq12194: Float = 148693636.0
+        
+        let denominator = (f2 + sq20_6) * sqrt((f2 + sq107_7) * (f2 + sq737_9)) * (f2 + sq12194)
+        if denominator == 0 { return -100.0 }
+        
+        let rA = (sq12194 * f2 * f2) / denominator
+        let aWeight = 2.0 + (20.0 * log10(max(rA, 1e-9)))
+        return aWeight
     }
     
     // MARK: - Engine Management
@@ -302,31 +343,50 @@ public final class AudioAnalyzer {
         
         guard isPlaying, !fftMagnitudes.isEmpty else {
             let decay = 1.0 - cfg.decayRate
+            smoothedDrums *= decay
             smoothedBass *= decay
             smoothedMids *= decay
             smoothedTreble *= decay
-            currentBands = AudioBandData(bass: smoothedBass, mids: smoothedMids, treble: smoothedTreble)
+            currentBands = AudioBandData(drums: smoothedDrums, bass: smoothedBass, mids: smoothedMids, treble: smoothedTreble)
             return
         }
         
         let count = fftMagnitudes.count
         var reference: Float = 1.0
         
-        // 1. Convert to dB (Overwrites pre-allocated decibels array)
+        // 1. Convert to dB
         vDSP_vdbcon(fftMagnitudes, 1, &reference, &decibels, 1, vDSP_Length(count), 1)
         
-        // 2. Map Decibels to UI Scale (0.0 -> 1.0)
+        // ==========================================
+        // 🌟 TRICK 3: EXTRACT DRUMS BEFORE A-WEIGHTING
+        // ==========================================
+        // We normalize a copy of the pure math data just for the beat tracker
+        var pureNormalized = [Float](repeating: 0, count: count)
         var offset = abs(cfg.minDB)
-        vDSP_vsadd(decibels, 1, &offset, &normalizedData, 1, vDSP_Length(count))
-        
+        vDSP_vsadd(decibels, 1, &offset, &pureNormalized, 1, vDSP_Length(count))
         var scaleMultiplier = 1.0 / (cfg.maxDB - cfg.minDB)
+        vDSP_vsmul(pureNormalized, 1, &scaleMultiplier, &pureNormalized, 1, vDSP_Length(count))
+        
+        var rawDrums: Float = 0
+        pureNormalized.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return }
+            // 🌟 TRICK 1: PEAK DETECTION (vDSP_maxv) INSTEAD OF AVERAGE
+            // This finds the absolute loudest punch in the kick drum range
+            vDSP_maxv(base + cfg.drumsRange.lowerBound, 1, &rawDrums, vDSP_Length(cfg.drumsRange.count))
+        }
+        
+        // ==========================================
+        // 2. NOW APPLY A-WEIGHTING FOR VISUAL EQ
+        // ==========================================
+        vDSP_vadd(decibels, 1, aWeightingCurve, 1, &decibels, 1, vDSP_Length(count))
+        vDSP_vsadd(decibels, 1, &offset, &normalizedData, 1, vDSP_Length(count))
         vDSP_vsmul(normalizedData, 1, &scaleMultiplier, &normalizedData, 1, vDSP_Length(count))
         
         var low: Float = 0.0
         var high: Float = 1.0
         vDSP_vclip(normalizedData, 1, &low, &high, &normalizedData, 1, vDSP_Length(count))
         
-        // 3. Extract Band Averages
+        // 3. Extract Mids/Treble/Bass (Using normal averages for visual smoothness)
         var rawBass: Float = 0
         var rawMids: Float = 0
         var rawTreble: Float = 0
@@ -337,7 +397,6 @@ public final class AudioAnalyzer {
             vDSP_meanv(base + cfg.midsRange.lowerBound, 1, &rawMids, vDSP_Length(cfg.midsRange.count))
             vDSP_meanv(base + cfg.trebleRange.lowerBound, 1, &rawTreble, vDSP_Length(cfg.trebleRange.count))
             
-            // 16-Band Graphic EQ Generation
             let binsPerBand = count / 16
             for i in 0..<16 {
                 var bandAverage: Float = 0
@@ -346,12 +405,49 @@ public final class AudioAnalyzer {
             }
         }
         
-        // 4. Smooth Broad Bands
+        drumHistory.append(rawDrums)
+        if drumHistory.count > historyCapacity {
+            drumHistory.removeFirst()
+        }
+        let localAverage = drumHistory.reduce(0, +) / Float(max(drumHistory.count, 1))
+        
+        // A transient is detected if the raw energy pierces the floating threshold
+        let isTransient = (rawDrums > beatThreshold) && (rawDrums > 0.15)
+        
+        if isTransient {
+            // SPIKE the threshold to match the kick drum's volume so it doesn't double-trigger
+            beatThreshold = rawDrums
+        } else {
+            // DECAY the threshold smoothly.
+            // It falls fast enough to catch the next rapid kick, but stays above the noisy baseline.
+            beatThreshold = (beatThreshold * 0.85) + (localAverage * 0.15)
+        }
+        
+        // 5. ADAPTIVE DRUM ENVELOPE
+        let targetDrum: Float
+        let drumSmoothing: Float
+        
+        if isTransient {
+            // State 1: Sharp Kick Drum
+            targetDrum = 1.0
+            drumSmoothing = 0.8
+        } else if rawDrums > 0.25 {
+            // State 2: Long Sustained 808 (Tracks the pure unweighted volume)
+            targetDrum = rawDrums
+            drumSmoothing = 0.30
+        } else {
+            // State 3: Silence
+            targetDrum = 0.0
+            drumSmoothing = 0.05
+        }
+        
+        // 6. Apply Smoothing
+        smoothedDrums += (targetDrum - smoothedDrums) * drumSmoothing
         smoothedBass += (rawBass - smoothedBass) * cfg.bassSmoothing
         smoothedMids += (rawMids - smoothedMids) * cfg.midsSmoothing
         smoothedTreble += (rawTreble - smoothedTreble) * cfg.trebleSmoothing
         
-        currentBands = AudioBandData(bass: smoothedBass, mids: smoothedMids, treble: smoothedTreble)
+        currentBands = AudioBandData(drums: smoothedDrums, bass: smoothedBass, mids: smoothedMids, treble: smoothedTreble)
         frequencyData = normalizedData
     }
     
@@ -377,8 +473,9 @@ public protocol AudioAnalyzerDelegate: AnyObject {
 
 // MARK: - Supporting Types
 public struct AudioBandData {
+    public var drums: Float
     public var bass: Float
     public var mids: Float
     public var treble: Float
-    public static let zero = AudioBandData(bass: 0, mids: 0, treble: 0)
+    public static let zero = AudioBandData(drums: 0, bass: 0, mids: 0, treble: 0)
 }

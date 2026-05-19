@@ -4,6 +4,7 @@ import Combine
 public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegate {
     
     // MARK: - Published Visual Data
+    @Published public var drumEnergy: Float = 0.0
     @Published public var bassEnergy: Float = 0.0
     @Published public var midEnergy: Float = 0.0
     @Published public var trebleEnergy: Float = 0.0
@@ -104,6 +105,7 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
     // MARK: - AudioAnalyzerDelegate
     public func audioAnalyzer(_ analyzer: AudioAnalyzer, didUpdate bands: AudioBandData, spectrum: [Float], eqBands: [Float]) {
         DispatchQueue.main.async {
+            self.drumEnergy = bands.drums
             self.bassEnergy = bands.bass
             self.midEnergy = bands.mids
             self.trebleEnergy = bands.treble
@@ -118,6 +120,8 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
                 self.activeMode = self.targetMode
             } else {
                 self.activeMode = .idle
+                
+                self.drumEnergy = 0.0
                 self.bassEnergy = 0.0
                 self.midEnergy = 0.0
                 self.trebleEnergy = 0.0

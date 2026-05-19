@@ -14,7 +14,7 @@ struct ChaosEngineVisualizerView: View {
     @State private var waveFreq: Float = 6.83
     @State private var radialBumps: Float = 4.0
     @State private var tubeLength: Float = 0.5
-    @State private var globalScale: Float = 1.3
+    @State private var globalScale: Float = 1.2
     @State private var chaosComplexity: Float = 1.32
     @State private var chaosSpeed: Float = 1.0
     @State private var chaosLayerMix: Float = 0.36
@@ -41,7 +41,8 @@ struct ChaosEngineVisualizerView: View {
                 audioSensitivity: sensitivity,
                 bassEnergy: audioAnalyzer.bassEnergy,
                 midEnergy: audioAnalyzer.midEnergy,
-                trebleEnergy: audioAnalyzer.trebleEnergy
+                trebleEnergy: audioAnalyzer.trebleEnergy,
+                drumsEnergy: audioAnalyzer.drumEnergy
             )
             .gesture(
                 DragGesture()
