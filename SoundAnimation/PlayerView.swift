@@ -6,7 +6,7 @@ struct ChaosEngineVisualizerView: View {
     @StateObject private var audioAnalyzer = RealTimeAudioAnalyzer()
     
     @State private var isMicActive = false
-    @State private var sensitivity: Float = 0.5
+    @State private var sensitivity: Float = 0.15
     @State private var isFileImporterPresented = false
     
     // Configuration Bindings

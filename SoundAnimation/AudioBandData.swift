@@ -10,11 +10,16 @@ public final class AudioAnalyzer {
         public var bassRange: Range<Int> = 0..<8
         public var midsRange: Range<Int> = 8..<40
         public var trebleRange: Range<Int> = 40..<100
+        
+        // Smoothers
         public var bassSmoothing: Float = 0.25
         public var midsSmoothing: Float = 0.18
         public var trebleSmoothing: Float = 0.22
         public var decayRate: Float = 0.10
-        public var sensitivity: Float = 1.5
+        
+        // NEW: Pro Audio dB Thresholds
+        public var minDB: Float = -80.0
+        public var maxDB: Float = 0.0
         
         public init() {}
     }
@@ -42,6 +47,9 @@ public final class AudioAnalyzer {
     // Pre-allocated buffers for vDSP to prevent real-time thread allocations
     private var realOut: [Float]
     private var imagOut: [Float]
+    private var imagIn: [Float]
+    private var decibels: [Float]
+    private var normalizedData: [Float]
     
     private var smoothedBass: Float = 0
     private var smoothedMids: Float = 0
@@ -70,6 +78,9 @@ public final class AudioAnalyzer {
         
         self.realOut = [Float](repeating: 0, count: fftSize)
         self.imagOut = [Float](repeating: 0, count: fftSize)
+        self.imagIn = [Float](repeating: 0, count: fftSize)
+        self.decibels = [Float](repeating: 0, count: halfSize)
+        self.normalizedData = [Float](repeating: 0, count: halfSize)
         
         vDSP_hann_window(&hannWindow, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
         
@@ -256,6 +267,8 @@ public final class AudioAnalyzer {
         performFFT()
     }
     
+
+    
     private func performFFT() {
         guard let setup = fftSetup else { return }
         
@@ -263,17 +276,16 @@ public final class AudioAnalyzer {
         var windowed = tapBuffer
         tapLock.unlock()
         
+        // Apply Hann Window
         vDSP_vmul(windowed, 1, hannWindow, 1, &windowed, 1, vDSP_Length(fftSize))
         
-        // Avoid allocating new arrays inside this hot function
-        let imagIn = [Float](repeating: 0, count: fftSize)
-        
+        // Execute FFT
         vDSP_DFT_Execute(setup, windowed, imagIn, &realOut, &imagOut)
         
         let halfSize = fftSize / 2
         var magnitudes = [Float](repeating: 0, count: halfSize)
         
-        // Clever Trick: vDSP_zvabs replaces the manual square root loop with native hardware acceleration
+        // Complex absolute value (Hardware accelerated Pythagoras)
         realOut.withUnsafeMutableBufferPointer { realPtr in
             imagOut.withUnsafeMutableBufferPointer { imagPtr in
                 var complex = DSPSplitComplex(
@@ -284,12 +296,10 @@ public final class AudioAnalyzer {
             }
         }
         
-        var maxMag: Float = 0
-        vDSP_maxv(magnitudes, 1, &maxMag, vDSP_Length(halfSize))
-        if maxMag > 0 {
-            var scale = 255.0 / maxMag
-            vDSP_vsmul(magnitudes, 1, &scale, &magnitudes, 1, vDSP_Length(halfSize))
-        }
+        // PRO FIX: Normalize the FFT output based on the window size.
+        // This gives us absolute amplitude values, rather than constantly shifting relative ones.
+        var normalizationFactor = 2.0 / Float(fftSize)
+        vDSP_vsmul(magnitudes, 1, &normalizationFactor, &magnitudes, 1, vDSP_Length(halfSize))
         
         fftMagnitudes = magnitudes
     }
@@ -311,43 +321,54 @@ public final class AudioAnalyzer {
         let cfg = configuration
         
         guard isPlaying, !fftMagnitudes.isEmpty else {
-            smoothedBass += (0 - smoothedBass) * cfg.decayRate
-            smoothedMids += (0 - smoothedMids) * cfg.decayRate
-            smoothedTreble += (0 - smoothedTreble) * cfg.decayRate
+            let decay = 1.0 - cfg.decayRate
+            smoothedBass *= decay
+            smoothedMids *= decay
+            smoothedTreble *= decay
             currentBands = AudioBandData(bass: smoothedBass, mids: smoothedMids, treble: smoothedTreble)
             return
         }
         
-        let data = fftMagnitudes
-        let count = data.count
+        let count = fftMagnitudes.count
+        var reference: Float = 1.0
         
+        // 1. Convert Amplitude to Decibels (Overwrites pre-allocated decibels array)
+        vDSP_vdbcon(fftMagnitudes, 1, &reference, &decibels, 1, vDSP_Length(count), 1)
+        
+        // 2. Map Decibels (-80 -> 0) to UI Scale (0.0 -> 1.0)
+        var offset = abs(cfg.minDB)
+        
+        // Adds offset to decibels, saves into normalizedData array
+        vDSP_vsadd(decibels, 1, &offset, &normalizedData, 1, vDSP_Length(count))
+        
+        // Divide by the total dB range to scale it down to 1.0
+        var scaleMultiplier = 1.0 / (cfg.maxDB - cfg.minDB)
+        vDSP_vsmul(normalizedData, 1, &scaleMultiplier, &normalizedData, 1, vDSP_Length(count))
+        
+        // Clamp any stray values strictly between 0.0 and 1.0
+        var low: Float = 0.0
+        var high: Float = 1.0
+        vDSP_vclip(normalizedData, 1, &low, &high, &normalizedData, 1, vDSP_Length(count))
+        
+        // 3. Extract Band Averages using Vector Mean (vDSP_meanv)
         var rawBass: Float = 0
         var rawMids: Float = 0
         var rawTreble: Float = 0
         
-        for i in cfg.bassRange where i < count { rawBass += data[i] }
-        for i in cfg.midsRange where i < count { rawMids += data[i] }
-        for i in cfg.trebleRange where i < count { rawTreble += data[i] }
+        normalizedData.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return }
+            vDSP_meanv(base + cfg.bassRange.lowerBound, 1, &rawBass, vDSP_Length(cfg.bassRange.count))
+            vDSP_meanv(base + cfg.midsRange.lowerBound, 1, &rawMids, vDSP_Length(cfg.midsRange.count))
+            vDSP_meanv(base + cfg.trebleRange.lowerBound, 1, &rawTreble, vDSP_Length(cfg.trebleRange.count))
+        }
         
-        rawBass /= Float(cfg.bassRange.count) * 255.0
-        rawMids /= Float(cfg.midsRange.count) * 255.0
-        rawTreble /= Float(cfg.trebleRange.count) * 255.0
-        
-        rawBass = pow(rawBass, 1.4)
-        rawMids = pow(rawMids, 1.2)
-        rawTreble = pow(rawTreble, 1.5)
-        
+        // 4. Infinite Impulse Response (IIR) Smoothing
         smoothedBass += (rawBass - smoothedBass) * cfg.bassSmoothing
         smoothedMids += (rawMids - smoothedMids) * cfg.midsSmoothing
         smoothedTreble += (rawTreble - smoothedTreble) * cfg.trebleSmoothing
         
-        currentBands = AudioBandData(
-            bass: min(1.0, smoothedBass * cfg.sensitivity),
-            mids: min(1.0, smoothedMids * cfg.sensitivity),
-            treble: min(1.0, smoothedTreble * cfg.sensitivity)
-        )
-        
-        frequencyData = data
+        currentBands = AudioBandData(bass: smoothedBass, mids: smoothedMids, treble: smoothedTreble)
+        frequencyData = normalizedData
     }
     
     // Internal proxy method called by DisplayLinkProxy

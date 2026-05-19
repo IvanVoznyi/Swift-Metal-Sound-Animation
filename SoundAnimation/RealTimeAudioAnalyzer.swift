@@ -1,100 +1,92 @@
-// MARK: - RealTimeAudioAnalyzer (Fixed)
 import SwiftUI
 import Combine
 
 public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegate {
     
+    // MARK: - Published UI State
     @Published public var bassEnergy: Float = 0.0
     @Published public var midEnergy: Float = 0.0
     @Published public var trebleEnergy: Float = 0.0
     
-    @Published public var isPlayingFile: Bool = false
-    @Published public var isMicrophoneActive: Bool = false
+    // NEW: Expose the raw frequency data so SwiftUI can draw spectrum equalizers!
+    @Published public var spectrumData: [Float] = []
+    
     @Published public var currentFileName: String = "No Uploaded Track"
     
-    private let analyzer = AudioAnalyzer()
-    private var currentMode: Mode = .idle
+    // Single Source of Truth for playback state
+    @Published public var activeMode: Mode = .idle
     
-    private enum Mode {
+    public enum Mode {
         case idle
         case filePlayback
         case microphone
     }
     
+    // MARK: - Computed Properties (Maintains backward compatibility for your existing UI)
+    public var isPlayingFile: Bool { activeMode == .filePlayback }
+    public var isMicrophoneActive: Bool { activeMode == .microphone }
+    
+    // MARK: - Private Properties
+    private let analyzer = AudioAnalyzer()
+    private var targetMode: Mode = .idle // Used to track intent during async loading
+    
+    // MARK: - Init
     public init() {
         analyzer.delegate = self
     }
     
     // MARK: - File Playback Intents
-    
     public func loadAudioFile(url: URL) {
-        // Complete stop of any current activity
         stopAllAudio()
         
         do {
             try analyzer.loadAudioFile(url: url)
-            currentMode = .filePlayback
+            targetMode = .filePlayback
         } catch {
             print("Failed to load audio file: \(error)")
-            currentMode = .idle
+            targetMode = .idle
+            DispatchQueue.main.async { self.activeMode = .idle }
         }
     }
     
     public func playAudioFile() {
-        // If microphone is active, stop it first
-        if currentMode == .microphone {
-            stopMicrophone()
+        guard currentFileName != "No Uploaded Track" else {
+            print("No audio file loaded")
+            return
         }
         
-        // Ensure we're in file playback mode
-        if currentMode != .filePlayback {
-            // Need to load a file first
-            guard currentFileName != "No Uploaded Track" else {
-                print("No audio file loaded")
-                return
-            }
-        }
+        if activeMode == .microphone { stopMicrophone() }
         
+        targetMode = .filePlayback
         analyzer.play()
-        currentMode = .filePlayback
     }
     
     public func pauseAudioFile() {
-        guard currentMode == .filePlayback else { return }
+        guard activeMode == .filePlayback else { return }
         analyzer.pause()
     }
     
     public func stopAudioFile() {
-        guard currentMode == .filePlayback else { return }
+        guard activeMode == .filePlayback else { return }
         analyzer.stop()
-        currentMode = .idle
     }
     
     // MARK: - Microphone Intents
-    
     public func startMicrophone() {
-        // Stop any file playback first
-        if currentMode == .filePlayback {
-            stopAudioFile()
-        }
+        if activeMode == .filePlayback { stopAudioFile() }
         
-        // Start microphone
+        targetMode = .microphone
         analyzer.startMicrophone()
-        currentMode = .microphone
-        isMicrophoneActive = true
     }
     
     public func stopMicrophone() {
-        guard currentMode == .microphone else { return }
+        guard activeMode == .microphone else { return }
         analyzer.stopMicrophone()
-        currentMode = .idle
-        isMicrophoneActive = false
     }
     
-    // MARK: - Universal Stop
-    
+    // MARK: - Universal Routing
     public func stopAllAudio() {
-        switch currentMode {
+        switch activeMode {
         case .filePlayback:
             analyzer.stop()
         case .microphone:
@@ -102,47 +94,41 @@ public final class RealTimeAudioAnalyzer: ObservableObject, AudioAnalyzerDelegat
         case .idle:
             break
         }
-        currentMode = .idle
-        isMicrophoneActive = false
-        isPlayingFile = false
+        targetMode = .idle
+        // Delegate handles setting activeMode to .idle
     }
     
-    // MARK: - Switch Between Modes
-    
     public func switchToFilePlayback(url: URL) {
-        stopAllAudio()
         loadAudioFile(url: url)
         playAudioFile()
     }
     
     public func switchToMicrophone() {
-        stopAllAudio()
         startMicrophone()
     }
     
     // MARK: - AudioAnalyzerDelegate
-    
     public func audioAnalyzer(_ analyzer: AudioAnalyzer, didUpdate bands: AudioBandData, frequencyData: [Float]) {
+        // UI Updates must happen on the main thread
         DispatchQueue.main.async {
             self.bassEnergy = bands.bass
             self.midEnergy = bands.mids
             self.trebleEnergy = bands.treble
+            self.spectrumData = frequencyData // Exported for visualizers
         }
     }
     
     public func audioAnalyzer(_ analyzer: AudioAnalyzer, didChangePlaybackState isPlaying: Bool) {
         DispatchQueue.main.async {
-            // Update state based on current mode
-            switch self.currentMode {
-            case .filePlayback:
-                self.isPlayingFile = isPlaying
-                self.isMicrophoneActive = false
-            case .microphone:
-                self.isMicrophoneActive = isPlaying
-                self.isPlayingFile = false
-            case .idle:
-                self.isPlayingFile = false
-                self.isMicrophoneActive = false
+            // Only update active state if the engine confirms it is playing
+            if isPlaying {
+                self.activeMode = self.targetMode
+            } else {
+                self.activeMode = .idle
+                self.bassEnergy = 0.0
+                self.midEnergy = 0.0
+                self.trebleEnergy = 0.0
+                self.spectrumData = []
             }
         }
     }
