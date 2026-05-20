@@ -21,10 +21,34 @@ struct ChaosEngineVisualizerView: View {
     
     @State private var isHideControl: Bool = true
     
+    /// Drums: Driven strictly by 'Flux' (transient hits) to ignore sustained basslines.
+    private var derivedDrums: Float {
+        return min(audioAnalyzer.state.drumEnvelope, 1.0)
+    }
+    
+    /// Bass: Squared curve to expand dynamic range.
+    private var derivedBass: Float {
+        let raw = audioAnalyzer.state.bass.level
+        return min(raw * raw, 1.0)
+    }
+    
+    /// Mids: Boosted because mids naturally have less raw energy in a mix than bass.
+    private var derivedMids: Float {
+        let guitar = audioAnalyzer.state.guitar.level * 0.6
+        let vocals = audioAnalyzer.state.vocals.level * 0.4
+        return min((guitar + vocals) * 1.4, 1.0)
+    }
+    
+    /// Treble: Boosted heavily + spectral shimmer.
+    private var derivedTreble: Float {
+        let hiHat    = audioAnalyzer.state.hiHat.level * 0.7
+        let shimmer  = audioAnalyzer.state.spectralCentroid * 0.5
+        return min((hiHat + shimmer) * 1.6, 1.0)
+    }
+    
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            
             MetalTubeView(
                 waveAmp: waveAmp,
                 waveFreq: waveFreq,
@@ -35,10 +59,10 @@ struct ChaosEngineVisualizerView: View {
                 chaosSpeed: chaosSpeed,
                 chaosLayerMix: chaosLayerMix,
                 audioSensitivity: sensitivity,
-                bassEnergy: audioAnalyzer.bassEnergy,
-                midEnergy: audioAnalyzer.midEnergy,
-                trebleEnergy: audioAnalyzer.trebleEnergy,
-                drumsEnergy: audioAnalyzer.drumEnergy
+                bassEnergy:       derivedBass,
+                midEnergy:        derivedMids,
+                trebleEnergy:     derivedTreble,
+                drumsEnergy:      derivedDrums
             )
             .ignoresSafeArea()
             
@@ -60,138 +84,7 @@ struct ChaosEngineVisualizerView: View {
                         }
                         
                         if !isHideControl {
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(Color.white.opacity(0.1))
-                                .frame(height: 1)
-                            
-                            // AUDIO FILE UPLOAD CONTROLS
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("AUDIO TRACK")
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                        .foregroundColor(.cyan)
-                                    Spacer()
-                                    Button(action: {
-                                        isFileImporterPresented = true
-                                    }) {
-                                        Image(systemName: "square.and.arrow.up")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(.blue)
-                                    }
-                                }
-                                
-                                HStack(spacing: 12) {
-                                    Button(action: {
-                                        if audioAnalyzer.isPlayingFile {
-                                            audioAnalyzer.pauseAudioFile()
-                                        } else {
-                                            // Switch to file mode and play
-                                            if isMicActive {
-                                                isMicActive = false
-                                            }
-                                            audioAnalyzer.playAudioFile()
-                                        }
-                                    }) {
-                                        Image(systemName: audioAnalyzer.isPlayingFile ? "pause.fill" : "play.fill")
-                                            .foregroundColor(.white)
-                                            .frame(width: 28, height: 28)
-                                            .background(Color.blue.opacity(0.8))
-                                            .cornerRadius(6)
-                                    }
-                                    
-                                    Text(audioAnalyzer.currentFileName)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundColor(.gray)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                            }
-                            .fileImporter(isPresented: $isFileImporterPresented, allowedContentTypes: [.audio]) { result in
-                                switch result {
-                                case .success(let url):
-                                    if url.startAccessingSecurityScopedResource() {
-                                        // Switch to file mode
-                                        if isMicActive {
-                                            isMicActive = false
-                                        }
-                                        audioAnalyzer.switchToFilePlayback(url: url)
-                                        url.stopAccessingSecurityScopedResource()
-                                    }
-                                case .failure(let error):
-                                    print("File selection failed: \(error.localizedDescription)")
-                                }
-                            }
-                            
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(Color.white.opacity(0.1))
-                                .frame(height: 1)
-                            
-                            // REAL-TIME MICROPHONE CONTROLS
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("MIC INPUT ACTIVE")
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                        .foregroundColor(.cyan)
-                                    Spacer()
-                                    Toggle("", isOn: $isMicActive)
-                                        .labelsHidden()
-                                        .toggleStyle(SwitchToggleStyle(tint: .blue))
-                                        .onChange(of: isMicActive) { _, active in
-                                            if active {
-                                                audioAnalyzer.switchToMicrophone()
-                                                sensitivity = 1.1
-                                            } else {
-                                                audioAnalyzer.stopMicrophone()
-                                                sensitivity = 0.1
-                                            }
-                                        }
-                                }
-                                
-                                VStack(alignment: .leading) {
-                                    HStack {
-                                        Text("SENSITIVITY")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(.gray)
-                                        Spacer()
-                                        Text(String(format: "%.2fx", sensitivity))
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundColor(.cyan)
-                                    }
-                                    Slider(value: $sensitivity, in: 0...3, step: 0.05)
-                                        .accentColor(.cyan)
-                                }
-                            }
-                            
-                            // Real-time visual frequency bands
-                            HStack(spacing: 3) {
-                                let barHeights: [Float] = [
-                                    audioAnalyzer.bassEnergy * 80,
-                                    audioAnalyzer.midEnergy * 100,
-                                    audioAnalyzer.trebleEnergy * 140
-                                ]
-                                ForEach(0..<3) { idx in
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(idx == 0 ? Color.red : idx == 1 ? Color.purple : Color.cyan)
-                                        .frame(width: 25, height: CGFloat(max(4, barHeights[idx])))
-                                }
-                            }
-                            .frame(height: 35, alignment: .bottom)
-                            
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(Color.white.opacity(0.1))
-                                .frame(height: 1)
-                            
-                            // Parameters sliders block
-                            ScrollView(showsIndicators: false) {
-                                VStack(spacing: 12) {
-                                    customSlider(title: "WAVE AMP", value: $waveAmp, range: 0...0.5, format: "%.3f")
-                                    customSlider(title: "WAVE FREQ", value: $waveFreq, range: 1...25, format: "%.2f")
-                                    customSlider(title: "RADIAL BUMPS", value: $radialBumps, range: 1...24, format: "%.0f")
-                                    customSlider(title: "CHAOS MIX", value: $chaosLayerMix, range: 0...1, format: "%.2f")
-                                    customSlider(title: "COMPLEXITY", value: $chaosComplexity, range: 0.1...5, format: "%.2f")
-                                    customSlider(title: "CHAOS SPEED", value: $chaosSpeed, range: 0...3, format: "%.2f")
-                                }
-                            }
+                            controlPanel
                         }
                     }
                     .padding(18)
@@ -205,6 +98,21 @@ struct ChaosEngineVisualizerView: View {
                     .padding()
                 }
                 Spacer()
+            }
+            .fileImporter(isPresented: $isFileImporterPresented, allowedContentTypes: [.audio]) { result in
+                switch result {
+                case .success(let url):
+                    if url.startAccessingSecurityScopedResource() {
+                        // Switch to file mode
+                        if isMicActive {
+                            isMicActive = false
+                        }
+                        audioAnalyzer.switchToFilePlayback(url: url)
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                case .failure(let error):
+                    print("File selection failed: \(error.localizedDescription)")
+                }
             }
             .allowsHitTesting(true)
         }
@@ -227,6 +135,124 @@ struct ChaosEngineVisualizerView: View {
             }
             Slider(value: value, in: range)
                 .accentColor(.blue)
+        }
+    }
+    
+    @ViewBuilder
+    private var controlPanel: some View {
+        RoundedRectangle(cornerRadius: 1)
+            .fill(Color.white.opacity(0.1))
+            .frame(height: 1)
+        
+        // AUDIO FILE UPLOAD CONTROLS
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("AUDIO TRACK")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(.cyan)
+                Spacer()
+                Button(action: { isFileImporterPresented = true }) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 14))
+                        .foregroundColor(.blue)
+                }
+            }
+            
+            HStack(spacing: 12) {
+                Button(action: {
+                    if audioAnalyzer.state.isPlayingFile {
+                        audioAnalyzer.pauseAudioFile()
+                    } else {
+                        if isMicActive { isMicActive = false }
+                        audioAnalyzer.playAudioFile()
+                    }
+                }) {
+                    Image(systemName: audioAnalyzer.state.isPlayingFile ? "pause.fill" : "play.fill")
+                        .foregroundColor(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Color.blue.opacity(0.8))
+                        .cornerRadius(6)
+                }
+                
+                Text(audioAnalyzer.state.currentFileName)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.gray)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        
+        RoundedRectangle(cornerRadius: 1)
+            .fill(Color.white.opacity(0.1))
+            .frame(height: 1)
+        
+        // REAL-TIME MICROPHONE CONTROLS
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("MIC INPUT ACTIVE")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(.cyan)
+                Spacer()
+                Toggle("", isOn: $isMicActive)
+                    .labelsHidden()
+                    .toggleStyle(SwitchToggleStyle(tint: .blue))
+                    .onChange(of: isMicActive) { _, active in
+                        if active {
+                            audioAnalyzer.switchToMicrophone()
+                            sensitivity = 1.1
+                        } else {
+                            audioAnalyzer.stopMicrophone()
+                            sensitivity = 0.1
+                        }
+                    }
+            }
+            
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("SENSITIVITY")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.gray)
+                    Spacer()
+                    Text("\(sensitivity, specifier: "%.2f")x")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.cyan)
+                }
+                Slider(value: $sensitivity, in: 0.0...3.0, step: 0.05)
+                    .accentColor(.cyan)
+            }
+        }
+        
+        // SIMPLIFIED REAL-TIME VISUAL FREQUENCY BANDS
+        HStack(spacing: 3) {
+            let bassHeight = CGFloat(max(4.0, CGFloat(derivedBass) * 80.0))
+            let midHeight = CGFloat(max(4.0, CGFloat(derivedMids) * 100.0))
+            let trebleHeight = CGFloat(max(4.0, CGFloat(derivedTreble) * 140.0))
+            
+            RoundedRectangle(cornerRadius: 3).fill(Color.red)
+                .frame(width: 25, height: bassHeight)
+            
+            RoundedRectangle(cornerRadius: 3).fill(Color.purple)
+                .frame(width: 25, height: midHeight)
+            
+            RoundedRectangle(cornerRadius: 3).fill(Color.cyan)
+                .frame(width: 25, height: trebleHeight)
+        }
+        .frame(height: 35, alignment: .bottom)
+        
+        RoundedRectangle(cornerRadius: 1)
+            .fill(Color.white.opacity(0.1))
+            .frame(height: 1)
+        
+        // PARAMETERS SLIDERS BLOCK
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 12) {
+                customSlider(title: "WAVE AMP", value: $waveAmp, range: 0.0...0.5, format: "%.3f")
+                customSlider(title: "WAVE FREQ", value: $waveFreq, range: 1.0...25.0, format: "%.2f")
+                customSlider(title: "RADIAL BUMPS", value: $radialBumps, range: 1.0...24.0, format: "%.0f")
+                customSlider(title: "CHAOS MIX", value: $chaosLayerMix, range: 0.0...1.0, format: "%.2f")
+                customSlider(title: "COMPLEXITY", value: $chaosComplexity, range: 0.1...5.0, format: "%.2f")
+                customSlider(title: "CHAOS SPEED", value: $chaosSpeed, range: 0.0...3.0, format: "%.2f")
+            }
         }
     }
 }

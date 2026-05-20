@@ -32,7 +32,7 @@ struct MetalTubeView: MetalViewRepresentable {
     var colorPrimary: Color = Color(red: 0.7, green: 0.6, blue: 1.0)
     var colorSecondary: Color = Color(red: 1.0, green: 0.8, blue: 0.7)
     var backgroundColor: Color = Color.black
-    
+
     class Coordinator { var renderer: Renderer? }
     func makeCoordinator() -> Coordinator { Coordinator() }
     
@@ -86,10 +86,10 @@ struct MetalTubeView: MetalViewRepresentable {
             renderer.colorSecondary = colorSecondary.simd3
             
             renderer.audioSensitivity = audioSensitivity
-            renderer.currentBass = bassEnergy
-            renderer.currentMids = midEnergy
-            renderer.currentTreble = trebleEnergy
-            renderer.currentDrums = drumsEnergy
+            renderer.derivedBass = bassEnergy
+            renderer.derivedMids = midEnergy
+            renderer.derivedTreble = trebleEnergy
+            renderer.derivedDrums = drumsEnergy
         }
     }
 }
@@ -321,14 +321,14 @@ class Renderer: NSObject, MTKViewDelegate {
     var chaosLayerMix: Float = 0.35978836
     
     var audioSensitivity: Float = 1.50
-    var currentBass: Float = 0.0
-    var currentMids: Float = 0.0
-    var currentTreble: Float = 0.0
-    var currentDrums: Float = 0.0
+    var derivedBass: Float = 0.0
+    var derivedMids: Float = 0.0
+    var derivedTreble: Float = 0.0
+    var derivedDrums: Float = 0.0
     
     var colorPrimary: SIMD3<Float> = SIMD3<Float>(0.7, 0.6, 1.0)
     var colorSecondary: SIMD3<Float> = SIMD3<Float>(1.0, 0.8, 0.7)
-    
+
     private let baseTubeRadius: Float = 0.6
     private let baseTubeLength: Float = 0.5
     private let ringsRadialSegments: Int = 3350
@@ -388,6 +388,34 @@ class Renderer: NSObject, MTKViewDelegate {
         self.vertexBuffer = device.makeBuffer(bytes: vertices, length: dataSize, options: .storageModeShared)
     }
     
+    private func buildUniforms(time: Float, projection: float4x4, modelView: float4x4) -> Uniforms {
+        let bassImpact    = derivedBass    * audioSensitivity
+        let drumsImpact   = derivedDrums   * audioSensitivity
+        let midImpact     = derivedMids    * audioSensitivity
+        let trebleImpact  = derivedTreble  * audioSensitivity
+ 
+        let dynamicWaveAmp        = waveAmp       + (bassImpact * 0.22)
+        let dynamicGlobalScale    = globalScale   * (1.0 + (drumsImpact * 0.5))
+        let dynamicChaosMix       = (chaosLayerMix + (midImpact * 0.3)).clamped(to: 0...1)
+        let dynamicChaosComplexity = chaosComplexity + (trebleImpact * 1.5)
+        let dynamicChaosSpeed     = chaosSpeed    + (trebleImpact * 2.2)
+ 
+        return Uniforms(
+            modelViewProjectionMatrix: projection * modelView,
+            time:              time,
+            lengthWaveAmp:     dynamicWaveAmp,
+            lengthWaveFreq:    waveFreq,
+            radialBumps:       radialBumps,
+            tubeLength:        tubeLength,
+            globalScale:       dynamicGlobalScale,
+            chaosComplexity:   dynamicChaosComplexity,
+            chaosSpeed:        dynamicChaosSpeed,
+            chaosLayerMix:     dynamicChaosMix,
+            colorPrimary:      colorPrimary,
+            colorSecondary:    colorSecondary
+        )
+    }
+    
     func draw(in view: MTKView) {
         guard let drawable = view.currentDrawable, let descriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer(), let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
@@ -402,31 +430,7 @@ class Renderer: NSObject, MTKViewDelegate {
         var modelView = dragRotY * dragRotX
         modelView.columns.3.z = 3.5
         
-        let bassImpact = currentBass * audioSensitivity
-        let drumsImpact = currentDrums * audioSensitivity
-        let midImpact = currentMids * audioSensitivity
-        let trebleImpact = currentTreble * audioSensitivity
-        
-        let dynamicWaveAmp = waveAmp + (bassImpact * 0.22)
-        let dynamicGlobalScale = globalScale * (1.0 + (drumsImpact * 0.5))
-        let dynamicChaosMix = min(max(chaosLayerMix + (midImpact * 0.3), 0.0), 1.0)
-        let dynamicChaosComplexity = chaosComplexity + (trebleImpact * 1.5)
-        let dynamicChaosSpeed = chaosSpeed + (trebleImpact * 2.2)
-        
-        var uniforms = Uniforms(
-            modelViewProjectionMatrix: projection * modelView,
-            time: time,
-            lengthWaveAmp: dynamicWaveAmp,
-            lengthWaveFreq: waveFreq,
-            radialBumps: radialBumps,
-            tubeLength: tubeLength,
-            globalScale: dynamicGlobalScale,
-            chaosComplexity: dynamicChaosComplexity,
-            chaosSpeed: dynamicChaosSpeed,
-            chaosLayerMix: dynamicChaosMix,
-            colorPrimary: colorPrimary,
-            colorSecondary: colorSecondary
-        )
+        var uniforms = buildUniforms(time: time, projection: projection, modelView: modelView)
         
         renderEncoder.setRenderPipelineState(pipelineState)
         
@@ -500,6 +504,12 @@ extension Color {
                              green: Double(components.green),
                              blue: Double(components.blue),
                              alpha: Double(components.alpha))
+    }
+}
+
+extension Float {
+    func clamped(to range: ClosedRange<Float>) -> Float {
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }
 
